@@ -6,6 +6,8 @@ const MAX_BYTES = 3_500_000;
 const MAX_JSON_BYTES = 4_000_000;
 const KEY_PREFIX = 'orbit:shared-code-vault:v1:';
 const MAX_SLOT = 5;
+const IMAGE_PREFIX = 'orbit:shared-screenshot-vault:v1:';
+const MAX_IMAGE_BYTES = 2_500_000;
 const COOKIE = '__Secure-orbit_vault';
 const SESSION_SECONDS = 8 * 60 * 60;
 const LOGIN_WINDOW = 300;
@@ -94,6 +96,47 @@ function parseDraft(raw) {
     updatedAt: Number(value.updatedAt) || null };
 }
 
+// Image slots use different Redis keys and share the existing authenticated session.
+function parseImage(value) {
+  if (typeof value?.data !== 'string' || typeof value?.name !== 'string' || !value.name.trim() || value.name.length > 120 || value.data.length > 3_333_400) return null;
+  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value.data);
+  if (!match || match[2].length % 4 !== 0) return null;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== match[2]) return null;
+  const png = bytes.length >= 24 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) && bytes.toString('ascii',12,16) === 'IHDR';
+  const jpeg = bytes.length >= 4 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes[bytes.length-2] === 255 && bytes[bytes.length-1] === 217;
+  const webp = bytes.length >= 16 && bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP';
+  if (!(match[1] === 'png' ? png : match[1] === 'jpeg' ? jpeg : webp)) return null;
+  const stem = value.name.replace(/[^a-zA-Z0-9._ -]/g,'_').replace(/\.[^.]*$/,'').slice(0,100).trim() || 'screenshot';
+  return {name:stem+'.'+(match[1]==='jpeg'?'jpg':match[1]), data:value.data, bytes:bytes.length};
+}
+async function imageSlot(req, res, slot, body) {
+  const key = IMAGE_PREFIX + slot;
+  let image = null;
+  if (req.method === 'PUT') {
+    image = parseImage(body);
+    if (!image) return reply(res, 400, {error:'Choose a valid PNG, JPEG or WebP screenshot up to 2.5 MB.'});
+  }
+  if (req.method !== 'GET' && !validRevision(body?.revision)) return reply(res,428,{error:'Load the screenshot slot before changing it.'});
+  const raw = await redisCommand(['GET',key]);
+  const revision = revisionOf(raw);
+  let current = null;
+  if (raw != null) {
+    const record = JSON.parse(raw);
+    const validated = parseImage(record);
+    if (!validated) throw new Error('Invalid saved image');
+    current = {...validated, updatedAt:Number(record.updatedAt)||null};
+  }
+  if (req.method === 'GET') return reply(res,200,{slot,image:current,revision});
+  if (revision !== body.revision) return reply(res,409,{error:'Screenshot changed on another device. Download your local selection before loading the latest version.'});
+  const record = image ? {...image,updatedAt:Date.now(),writeId:randomUUID()} : null;
+  const nextRaw = record ? JSON.stringify(record) : '';
+  const changed = await redisCommand(['EVAL',CAS_SCRIPT,'1',key,raw == null ? 'empty' : 'present',raw ?? '',req.method === 'DELETE' ? 'delete' : 'save',nextRaw]);
+  if (Number(changed) !== 1) return reply(res,409,{error:'Another device changed this screenshot. Your local selection was not cleared.'});
+  if (!record) return reply(res,200,{slot,deleted:true,revision:MISSING_REVISION});
+  return reply(res,200,{slot,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt:record.updatedAt});
+}
+
 export default async function handler(req, res) {
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) {
     res.setHeader('Allow', 'GET, POST, PUT, DELETE');
@@ -128,6 +171,8 @@ export default async function handler(req, res) {
     if (!authenticated(req, requiredPassword)) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
     const slot = Number(req.query?.slot);
     if (!Number.isInteger(slot) || slot < 1 || slot > MAX_SLOT) return reply(res, 400, { error: `Select a slot from 1 to ${MAX_SLOT}.` });
+    if (req.query?.kind === 'image') return await imageSlot(req,res,slot,body);
+    if (req.query?.kind != null && req.query.kind !== 'text') return reply(res,400,{error:'Invalid slot type.'});
     const key = KEY_PREFIX + slot;
     if (req.method === 'GET') {
       const raw = await redisCommand(['GET', key]);
