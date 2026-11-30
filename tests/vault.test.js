@@ -50,10 +50,10 @@ after(() => {
   for (const key of Object.keys(process.env)) if (!Object.hasOwn(originalEnv,key)) delete process.env[key];
   Object.assign(process.env,originalEnv);
 });
-async function call(method, {slot=1, cookie='', body, header=true}={}) {
+async function call(method, {slot=1, cookie='', body, header=true, kind}={}) {
   const headers = {}; const output = {};
   const res = {setHeader(k,v){headers[k.toLowerCase()] = v;},status(code){output.status=code;return this;},json(data){output.data=data;return this;}};
-  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),cookie},query:{slot},body},res);
+  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),cookie},query:{slot,kind},body},res);
   return {...output,headers};
 }
 async function login(p=password) {
@@ -107,6 +107,44 @@ test('invalid, oversized and failed storage requests never overwrite saved conte
   failGET=true;
   assert.equal((await call('PUT',{cookie,slot:2,body:{title:'fail',code:'x',revision:old.revision}})).status,502);
   assert.equal((await call('GET',{cookie,slot:2})).data.code,'third');
+});
+
+test('screenshots use independent keys, preserve original bytes and require auth',async()=>{
+  const kind='image',slot=2;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  assert.equal((await call('GET',{kind,slot})).status,401);
+  const {cookie}=await login();
+  const oldText=(await call('GET',{cookie,slot})).data;
+  assert.equal((await call('GET',{cookie,kind,slot})).data.image,null);
+  const s=await call('PUT',{cookie,kind,slot,body:{name:'sample.png',data,revision:'empty'}});
+  assert.equal(s.status,200);
+  const loaded=await call('GET',{cookie,kind,slot});
+  assert.equal(loaded.data.image.data,data);assert.equal(loaded.data.image.name,'sample.png');
+  assert.equal(loaded.data.image.bytes,Buffer.from(data.split(',')[1],'base64').length);
+  assert.equal((await call('GET',{cookie,kind,slot:1})).data.image,null);
+  assert.deepEqual((await call('GET',{cookie,slot})).data,oldText);
+  assert.equal((await call('PUT',{cookie,kind,slot,body:{name:'stale.png',data,revision:'empty'}})).status,409);
+  assert.equal((await call('DELETE',{cookie,kind,slot,body:{revision:'empty'}})).status,409);
+  beforeCAS=key=>db.set(key,JSON.stringify({...loaded.data.image,writeId:'raced'}));
+  assert.equal((await call('DELETE',{cookie,kind,slot,body:{revision:s.data.revision}})).status,409);
+  const latest=await call('GET',{cookie,kind,slot});
+  assert.equal((await call('DELETE',{cookie,kind,slot,body:{revision:latest.data.revision}})).status,200);
+  assert.equal((await call('GET',{cookie,kind,slot})).data.image,null);
+  assert.deepEqual((await call('GET',{cookie,slot})).data,oldText);
+});
+test('image validation and failed storage calls cannot erase screenshots',async()=>{
+  const {cookie}=await login(),kind='image',slot=3;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const s=await call('PUT',{cookie,kind,slot,body:{name:'sample.png',data,revision:'empty'}});
+  assert.equal(s.status,200);
+  const revision=s.data.revision;
+  for(const bad of ['data:image/svg+xml;base64,AAAA','data:image/png;base64,AAAA','data:image/png;base64,'+'A'.repeat(3333404)]){
+    assert.equal((await call('PUT',{cookie,kind,slot,body:{name:'bad.png',data:bad,revision}})).status,400);
+  }
+  assert.equal((await call('PUT',{cookie,kind,slot,body:{name:'sample.png',data}})).status,428);
+  failGET=true;
+  assert.equal((await call('DELETE',{cookie,kind,slot,body:{revision}})).status,502);
+  assert.equal((await call('GET',{cookie,kind,slot})).data.image.data,data);
 });
 test('session changes when password changes; login attempts capped',async()=>{
   const cookie=(await login()).cookie;
