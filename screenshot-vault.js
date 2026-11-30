@@ -5,7 +5,10 @@ const lockKey = 'orbit-vault-manually-locked-v1';
 const maxBytes = 2500000;
 let slot=1, revision=null, saved=null, pending=null, busy=false, unlocked=false;
 const validRevision = r => typeof r==='string' && (r==='empty' || /^[a-f0-9]{64}$/.test(r));
-function status(message,type='') { $('status').textContent=message; $('status').className=type; }
+function status(message,type='') {
+  $('status').textContent=message; $('status').className=type;
+  if($('viewer').open) { $('viewerStatus').textContent=message; $('viewerStatus').className=type; }
+}
 function paint() {
   $('auth').hidden=unlocked; $('workspace').hidden=!unlocked;
   const image=unlocked ? (pending || saved) : null;
@@ -17,6 +20,8 @@ function paint() {
   $('choose').disabled=busy||!unlocked||!validRevision(revision);
   $('upload').disabled=busy||!unlocked||!pending||!validRevision(revision);
   $('download').disabled=busy||!image; $('reload').disabled=busy||!unlocked;
+  for(const id of ['openImage','shareImage','copyImage','viewerShare','viewerCopy','viewerDownload']) $(id).disabled=busy||!image;
+  if(!image) closeViewer();
   $('discard').disabled=busy||!pending; $('delete').disabled=busy||!unlocked||!saved||!!pending||!validRevision(revision);
   $('lock').disabled=busy||!unlocked; $('unlock').disabled=busy; $('password').disabled=busy;
 }
@@ -85,12 +90,77 @@ async function upload() {
     status('Screenshot uploaded. Open the same slot on your other device.','good');
   } catch(e) { fail(e); } finally { working(false); }
 }
-function download() {
-  const image=pending||saved;if(!image||!unlocked||busy)return;
+// Image actions operate only on the authenticated, already-loaded local image.
+function activeImage() { return unlocked&&!busy ? (pending||saved) : null; }
+function imageFile(image) {
+  const [head,encoded]=image.data.split(',');
+  const type=head.slice(5,-7), raw=atob(encoded), bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+  return new File([bytes],image.name,{type});
+}
+function closeViewer() {
+  const dialog=$('viewer');
+  if(dialog.open) dialog.close();
+  $('viewerImage').removeAttribute('src');
+  $('viewerStatus').textContent='';
+}
+function openImage() {
+  const image=activeImage();if(!image)return;
+  $('viewerTitle').textContent=image.name;
+  $('viewerImage').src=image.data;
+  $('viewerStatus').textContent='';
+  if(!$('viewer').open) $('viewer').showModal();
+}
+async function shareImage() {
+  const image=activeImage();if(!image)return;
   try {
-    const [head,encoded]=image.data.split(','),raw=atob(encoded),bytes=new Uint8Array(raw.length);
-    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-    const url=URL.createObjectURL(new Blob([bytes],{type:head.slice(5,-7)})),a=document.createElement('a');
+    const file=imageFile(image), data={files:[file]};
+    // No await before share(): Safari requires a fresh user gesture.
+    if(typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare(data)) {
+      await navigator.share(data);
+      status('Share sheet completed.','good');
+    } else {
+      openImage();status('File sharing is unavailable here. Touch and hold the image, or use Copy image.');
+    }
+  } catch(e) {
+    if(e?.name==='AbortError')return;
+    if(activeImage())openImage();
+    status('Could not open the share sheet. Try Copy image or touch and hold the preview.','bad');
+  }
+}
+function pngBlob(file) {
+  // Clipboard image support is most consistent with PNG; original storage is unchanged.
+  if(file.type==='image/png')return Promise.resolve(file);
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file),img=new Image();
+    img.onload=()=>{
+      try {
+        const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+        if(!canvas.width||!canvas.height||canvas.width*canvas.height>24000000)throw Error('Image too large to copy');
+        const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas unavailable');ctx.drawImage(img,0,0);
+        canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG conversion failed')),'image/png');
+      } catch(e){reject(e);} finally{URL.revokeObjectURL(url);}
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Image decode failed'));};img.src=url;
+  });
+}
+async function copyImage() {
+  const image=activeImage();if(!image)return;
+  try {
+    if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');
+    const file=imageFile(image);
+    // Pass the promise to ClipboardItem immediately; awaiting conversion first can lose iOS activation.
+    await navigator.clipboard.write([new ClipboardItem({'image/png':pngBlob(file)})]);
+    status('Image copied. Switch apps and paste.','good');
+  } catch {
+    if(activeImage())openImage();
+    status('Direct copy unavailable. Use Share image or touch and hold the image to copy.','bad');
+  }
+}
+function download() {
+  const image=activeImage();if(!image)return;
+  try {
+    const url=URL.createObjectURL(imageFile(image)),a=document.createElement('a');
     a.href=url;a.download=image.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
     status('Download requested. Check Downloads or Files.','good');
   } catch { status('Download failed. You can also touch and hold the image to save it.','bad'); }
@@ -110,6 +180,11 @@ $('login').addEventListener('submit',e=>{e.preventDefault();login($('password').
 for(const b of document.querySelectorAll('[data-slot]'))b.addEventListener('click',()=>{const n=Number(b.dataset.slot);if(n!==slot||!validRevision(revision))load(n);});
 $('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const file=e.target.files?.[0];e.target.value='';select(file);};
 $('upload').onclick=upload;$('download').onclick=download;$('reload').onclick=()=>load();$('delete').onclick=remove;$('lock').onclick=lock;
+$('openImage').onclick=openImage;$('image').onclick=openImage;
+$('shareImage').onclick=shareImage;$('viewerShare').onclick=shareImage;
+$('copyImage').onclick=copyImage;$('viewerCopy').onclick=copyImage;
+$('viewerDownload').onclick=download;$('closeViewer').onclick=closeViewer;
+$('viewer').addEventListener('close',()=>{if(!$('viewer').open){$('viewerImage').removeAttribute('src');$('viewerStatus').textContent='';}});
 $('discard').onclick=()=>{if(!busy){pending=null;paint();status('Selection discarded.');}};
 document.addEventListener('paste',e=>{if(!unlocked||busy)return;const file=[...(e.clipboardData?.items||[])].find(i=>i.kind==='file'&&i.type.startsWith('image/'))?.getAsFile();if(file){e.preventDefault();select(file);}});
 $('preview').addEventListener('dragover',e=>{e.preventDefault();if(unlocked&&!busy)$('preview').classList.add('drag');});
