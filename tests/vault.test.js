@@ -25,6 +25,8 @@ before(() => {
     if (op === 'GET') {
       if (failGET) { failGET = false; throw new Error('simulated network failure'); }
       result = db.get(args[0]) ?? null;
+    } else if (op === 'EXISTS') {
+      result = db.has(args[0]) ? 1 : 0;
     } else if (op === 'EVAL') {
       const [script, count, key, ...argv] = args;
       assert.equal(count, '1');
@@ -50,10 +52,10 @@ after(() => {
   for (const key of Object.keys(process.env)) if (!Object.hasOwn(originalEnv,key)) delete process.env[key];
   Object.assign(process.env,originalEnv);
 });
-async function call(method, {slot=1, cookie='', body, header=true, kind}={}) {
+async function call(method, {slot=1, cookie='', body, header=true, kind, index}={}) {
   const headers = {}; const output = {};
   const res = {setHeader(k,v){headers[k.toLowerCase()] = v;},status(code){output.status=code;return this;},json(data){output.data=data;return this;}};
-  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),cookie},query:{slot,kind},body},res);
+  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),cookie},query:{slot,kind,index},body},res);
   return {...output,headers};
 }
 async function login(p=password) {
@@ -145,6 +147,34 @@ test('image validation and failed storage calls cannot erase screenshots',async(
   failGET=true;
   assert.equal((await call('DELETE',{cookie,kind,slot,body:{revision}})).status,502);
   assert.equal((await call('GET',{cookie,kind,slot})).data.image.data,data);
+});
+test('ten independently stored screenshots, legacy key compatibility and slot isolation',async()=>{
+  const {cookie}=await login(),kind='image',slot=4;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const list=()=>call('GET',{cookie,kind,slot,index:'list'});
+  assert.deepEqual((await list()).data.indices,[]);
+  assert.equal((await call('GET',{kind,slot,index:'list'})).status,401);
+  assert.equal((await call('PUT',{cookie,kind,slot,index:'list',body:{revision:'empty',name:'a.png',data}})).status,405);
+  const legacy=await call('PUT',{cookie,kind,slot,body:{revision:'empty',name:'legacy.png',data}});
+  assert.equal(legacy.status,200);
+  assert.equal((await call('GET',{cookie,kind,slot,index:1})).data.image.name,'legacy.png');
+  const beforeText=(await call('GET',{cookie,slot})).data;
+  for(let index=2;index<=10;index++){
+    const s=await call('PUT',{cookie,kind,slot,index,body:{revision:'empty',name:`image-${index}.png`,data}});
+    assert.equal(s.status,200);assert.equal(s.data.index,index);
+  }
+  assert.deepEqual((await list()).data.indices,[1,2,3,4,5,6,7,8,9,10]);
+  for(const index of [0,11,'foo',1.5,[1]])assert.equal((await call('GET',{cookie,kind,slot,index})).status,400);
+  assert.equal((await call('GET',{cookie,kind,slot:5,index:10})).data.image,null);
+  const image5=(await call('GET',{cookie,kind,slot,index:5})).data;
+  assert.equal(image5.image.data,data);assert.equal(image5.image.name,'image-5.png');
+  assert.equal((await call('PUT',{cookie,kind,slot,index:5,body:{revision:'empty',name:'overwrite.png',data}})).status,409);
+  assert.equal((await call('DELETE',{cookie,kind,slot,index:5,body:{revision:image5.revision}})).status,200);
+  assert.deepEqual((await list()).data.indices,[1,2,3,4,6,7,8,9,10]);
+  assert.equal((await call('GET',{cookie,kind,slot,index:6})).data.image.name,'image-6.png');
+  assert.equal((await call('PUT',{cookie,kind,slot,index:5,body:{revision:'empty',name:'replacement.png',data}})).status,200);
+  assert.equal((await call('GET',{cookie,kind,slot})).data.image.name,'legacy.png');
+  assert.deepEqual((await call('GET',{cookie,slot})).data,beforeText);
 });
 test('session changes when password changes; login attempts capped',async()=>{
   const cookie=(await login()).cookie;

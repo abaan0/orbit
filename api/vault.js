@@ -8,6 +8,9 @@ const KEY_PREFIX = 'orbit:shared-code-vault:v1:';
 const MAX_SLOT = 5;
 const IMAGE_PREFIX = 'orbit:shared-screenshot-vault:v1:';
 const MAX_IMAGE_BYTES = 2_500_000;
+const MAX_IMAGES = 10;
+// Position 1 keeps the original V1.2/V1.3 key.
+const imageKey = (slot,index) => IMAGE_PREFIX + slot + (index === 1 ? '' : ':' + index);
 const COOKIE = '__Secure-orbit_vault';
 const SESSION_SECONDS = 8 * 60 * 60;
 const LOGIN_WINDOW = 300;
@@ -111,7 +114,16 @@ function parseImage(value) {
   return {name:stem+'.'+(match[1]==='jpeg'?'jpg':match[1]), data:value.data, bytes:bytes.length};
 }
 async function imageSlot(req, res, slot, body) {
-  const key = IMAGE_PREFIX + slot;
+  if (req.query?.index === 'list') {
+    if (req.method !== 'GET') return reply(res,405,{error:'List is read-only.'});
+    const indices = Array.from({length:MAX_IMAGES},(_,i)=>i+1);
+    const exists = await Promise.all(indices.map(i=>redisCommand(['EXISTS',imageKey(slot,i)])));
+    if (exists.some(n=>n!==0 && n!==1)) throw new Error('Invalid image list');
+    return reply(res,200,{slot,indices:indices.filter((_,i)=>exists[i]===1)});
+  }
+  const index = req.query?.index === undefined ? 1 : Number(req.query.index);
+  if (!Number.isInteger(index) || index < 1 || index > MAX_IMAGES || Array.isArray(req.query?.index)) return reply(res,400,{error:'Choose an image from 1 to 10.'});
+  const key = imageKey(slot,index);
   let image = null;
   if (req.method === 'PUT') {
     image = parseImage(body);
@@ -125,16 +137,17 @@ async function imageSlot(req, res, slot, body) {
     const record = JSON.parse(raw);
     const validated = parseImage(record);
     if (!validated) throw new Error('Invalid saved image');
-    current = {...validated, updatedAt:Number(record.updatedAt)||null};
+    current = {...validated, updatedAt:Number(record.updatedAt)||null, uploadId:typeof record.uploadId === 'string' ? record.uploadId : null};
   }
-  if (req.method === 'GET') return reply(res,200,{slot,image:current,revision});
+  if (req.method === 'GET') return reply(res,200,{slot,index,image:current,revision});
   if (revision !== body.revision) return reply(res,409,{error:'Screenshot changed on another device. Download your local selection before loading the latest version.'});
-  const record = image ? {...image,updatedAt:Date.now(),writeId:randomUUID()} : null;
+  const uploadId = typeof body?.uploadId === 'string' && /^[a-f0-9-]{36}$/.test(body.uploadId) ? body.uploadId : null;
+  const record = image ? {...image,updatedAt:Date.now(),writeId:randomUUID(),uploadId} : null;
   const nextRaw = record ? JSON.stringify(record) : '';
   const changed = await redisCommand(['EVAL',CAS_SCRIPT,'1',key,raw == null ? 'empty' : 'present',raw ?? '',req.method === 'DELETE' ? 'delete' : 'save',nextRaw]);
   if (Number(changed) !== 1) return reply(res,409,{error:'Another device changed this screenshot. Your local selection was not cleared.'});
-  if (!record) return reply(res,200,{slot,deleted:true,revision:MISSING_REVISION});
-  return reply(res,200,{slot,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt:record.updatedAt});
+  if (!record) return reply(res,200,{slot,index,deleted:true,revision:MISSING_REVISION});
+  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt:record.updatedAt});
 }
 
 export default async function handler(req, res) {
