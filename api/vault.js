@@ -71,6 +71,66 @@ local idx = tonumber(ARGV[3])
 local raw = redis.call('GET', KEYS[idx+1])
 local entry = redis.call('HGET', meta, tostring(idx))
 return {raw or false, entry or false}`;
+// One request for all five slots. Never return image bodies, only metadata and encoded record lengths.
+const IMAGE_SUMMARY_SCRIPT = `
+local now = tonumber(ARGV[1])
+local lifetime = tonumber(ARGV[2])
+local function scanSlot(KEYS)
+local meta = KEYS[1]
+if redis.call('HGET', meta, 'initialized') ~= '1' then
+  for i = 2, #KEYS do
+    local raw = redis.call('GET', KEYS[i])
+    if raw then
+      local ok, obj = pcall(cjson.decode, raw)
+      local created = now
+      if ok and type(obj) == 'table' then
+        local t = tonumber(obj.updatedAt)
+        if t and t > 0 and t <= now then created = t end
+      end
+      local expires = math.floor(created + lifetime)
+      if expires <= now then
+        redis.call('DEL', KEYS[i])
+        redis.call('HDEL', meta, tostring(i-1))
+      else
+        redis.call('PEXPIREAT', KEYS[i], expires)
+        redis.call('HSET', meta, tostring(i-1), cjson.encode({token=redis.sha1hex(raw),expiresAt=expires}))
+      end
+    end
+  end
+  redis.call('HSET', meta, 'initialized', '1')
+end
+  local result = {}
+  local bytes = 0
+  local fields = redis.call('HGETALL', meta)
+  for i = 1, #fields, 2 do
+    local idx = tonumber(fields[i])
+    if idx and idx >= 1 and idx <= 10 and idx == math.floor(idx) then
+      local entry = fields[i+1]
+      local ok, info = pcall(cjson.decode, entry)
+      if ok and type(info) == 'table' and tonumber(info.expiresAt) and tonumber(info.expiresAt) > now then
+        local length = redis.call('STRLEN', KEYS[idx+1])
+        if length > 0 then
+          table.insert(result, {idx, entry, length})
+          bytes = bytes + length
+        end
+      end
+    end
+  end
+  return {result, bytes}
+end
+local out = {}
+for slot = 1, 5 do
+  local group = {}
+  for i = 1, 11 do group[i] = KEYS[(slot-1)*11+i] end
+  out[slot] = scanSlot(group)
+end
+local textCount = 0
+local textBytes = 0
+for i = 56, 60 do
+  local length = redis.call('STRLEN', KEYS[i])
+  if length > 0 then textCount = textCount + 1; textBytes = textBytes + length end
+end
+return {out, textCount, textBytes}`;
 const IMAGE_CAS_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if ARGV[1] == 'empty' then
@@ -201,6 +261,28 @@ async function imageRead(slot, index) {
   const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1))];
   return redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)]);
 }
+async function imageSummary(res) {
+  const started = Date.now();
+  const keys = Array.from({length:MAX_SLOT},(_,i)=>[imageMetaKey(i+1),...Array.from({length:MAX_IMAGES},(_,j)=>imageKey(i+1,j+1))]).flat();
+  keys.push(...Array.from({length:MAX_SLOT},(_,i)=>KEY_PREFIX+(i+1)));
+  const result = await redisCommand(['EVAL',IMAGE_SUMMARY_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS)]);
+  if (!Array.isArray(result) || result.length!==3 || !Number.isSafeInteger(result[1]) || result[1]<0 || result[1]>MAX_SLOT || !Number.isSafeInteger(result[2]) || result[2]<0) throw Error('Invalid usage summary');
+  const [rows,textCount,textBytes] = result;
+  if (!Array.isArray(rows) || rows.length !== MAX_SLOT) throw Error('Invalid image summary');
+  const slots = rows.map((row,i)=>{
+    if (!Array.isArray(row) || !Array.isArray(row[0]) || !Number.isSafeInteger(row[1]) || row[1]<0 || row[0].length>MAX_IMAGES) throw Error('Invalid summary row');
+    const entries = row[0].map(item=>{
+      if (!Array.isArray(item) || !Number.isInteger(item[0]) || item[0]<1 || item[0]>MAX_IMAGES || !Number.isSafeInteger(item[2]) || item[2]<1) throw Error('Invalid summary entry');
+      const meta = imageMetadata(item[1]);
+      if (!meta) throw Error('Missing image metadata');
+      return {index:item[0],...meta,storedBytes:item[2]};
+    }).filter(e=>e.expiresAt>Date.now());
+    if (new Set(entries.map(e=>e.index)).size !== entries.length) throw Error('Duplicate summary entry');
+    return {slot:i+1,count:entries.length,storedBytes:entries.reduce((n,e)=>n+e.storedBytes,0),entries};
+  });
+  for (const s of slots) s.entries.sort((a,b)=>a.index-b.index);
+  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY&&process.env.APP_PASSWORD),redisRoundTripMs:Date.now()-started,checkedAt:Date.now()});
+}
 async function imageSlot(req, res, slot, body) {
   if (req.query?.index === 'all') {
     if (req.method !== 'DELETE') return reply(res,405,{error:'Bulk clear only supports DELETE.'});
@@ -248,7 +330,7 @@ async function imageSlot(req, res, slot, body) {
   if (raw != null) {
     const record = JSON.parse(raw), validated = parseImage(record);
     if (!validated || !meta) throw Error('Invalid saved image');
-    if (meta.expiresAt > Date.now()) current = {...validated,updatedAt:Number(record.updatedAt)||null,uploadId:typeof record.uploadId==='string'?record.uploadId:null,expiresAt:meta.expiresAt,syncToken:meta.token};
+    if (meta.expiresAt > Date.now()) current = {...validated,updatedAt:Number(record.updatedAt)||null,uploadId:typeof record.uploadId==='string'?record.uploadId:null,expiresAt:meta.expiresAt,syncToken:meta.token,storedBytes:Buffer.byteLength(raw,'utf8')};
   }
   if (req.method === 'GET') return reply(res,200,{slot,index,image:current,revision:current?revision:MISSING_REVISION});
   if (revision !== body.revision) return reply(res,409,{error:'Screenshot changed on another device. Download your local selection before loading the latest version.'});
@@ -260,7 +342,7 @@ async function imageSlot(req, res, slot, body) {
   const changed = await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,'2',key,imageMetaKey(slot),raw==null?'empty':'present',raw??'',req.method==='DELETE'?'delete':'save',nextRaw,String(index),String(expiresAt),nextMeta]);
   if (Number(changed) !== 1) return reply(res,409,{error:'Another device changed this screenshot. Your local selection was not cleared.'});
   if (!record) return reply(res,200,{slot,index,deleted:true,revision:MISSING_REVISION});
-  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt,expiresAt,syncToken:record.writeId});
+  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt,expiresAt,syncToken:record.writeId,storedBytes:Buffer.byteLength(nextRaw,'utf8')});
 }
 
 export default async function handler(req, res) {
@@ -295,6 +377,10 @@ export default async function handler(req, res) {
       return reply(res, 200, { authenticated: true });
     }
     if (!authenticated(req, requiredPassword)) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
+    if (req.query?.kind === 'summary') {
+      if (req.method !== 'GET') return reply(res,405,{error:'Summary is read-only.'});
+      return await imageSummary(res);
+    }
     const slot = Number(req.query?.slot);
     if (!Number.isInteger(slot) || slot < 1 || slot > MAX_SLOT) return reply(res, 400, { error: `Select a slot from 1 to ${MAX_SLOT}.` });
     if (req.query?.kind === 'image') return await imageSlot(req,res,slot,body);

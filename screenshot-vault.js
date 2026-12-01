@@ -1,8 +1,8 @@
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), lockKey='orbit-vault-manually-locked-v1';
-const MAX=10, maxBytes=2500000, SYNC_MS=15000;
-let syncing=false, generation=0, lastCheck=0, retryAt=0, failures=0;
+const MAX=10, maxBytes=2500000;
+let lastCheck=0, summary=null, refreshPending=false;
 let slot=1, saved=new Map(), pending=[], busy=false, unlocked=false, ready=false, viewerImage=null;
 const validRevision=r=>typeof r==='string'&&(r==='empty'||/^[a-f0-9]{64}$/.test(r));
 function status(message,type='') {
@@ -18,7 +18,8 @@ function paint(){
   }
   $('empty').hidden=gallery.childElementCount>0;
   $('meta').textContent=unlocked?`Slot ${slot} · ${saved.size} saved · ${pending.length} pending · ${MAX} maximum`:'';
-  for(const b of document.querySelectorAll('[data-slot]')){b.disabled=busy||!unlocked;b.setAttribute('aria-pressed',String(Number(b.dataset.slot)===slot));}
+  for(const b of document.querySelectorAll('[data-slot]')){const n=Number(b.dataset.slot),info=summary?.slots[n-1];b.disabled=busy||!unlocked;b.setAttribute('aria-pressed',String(n===slot));b.querySelector('.slot-count').textContent=info?String(info.entries.filter(e=>e.expiresAt>Date.now()).length)+'/10':'—/10';}
+  paintUsage();
   $('choose').disabled=busy||!unlocked||!ready||saved.size+pending.length>=MAX;
   $('upload').disabled=busy||!unlocked||!ready||!pending.length;
   $('reload').disabled=busy||!unlocked;$('discard').disabled=busy||!pending.length;
@@ -27,17 +28,44 @@ function paint(){
   $('lock').disabled=busy||!unlocked;$('unlock').disabled=busy;$('password').disabled=busy;
   if(!unlocked)closeViewer();
 }
-function working(v){if(v)generation++;busy=v;paint();}
+function working(v){busy=v;paint(); if(!v&&refreshPending){refreshPending=false;resumeRefresh();}}
 const validToken=t=>typeof t==='string'&&/^[a-f0-9-]{36,64}$/.test(t);
 const expired=image=>Number.isSafeInteger(image?.expiresAt)&&image.expiresAt<=Date.now();
 function pruneExpired(){
   let changed=false;
   for(const [i,image] of saved)if(expired(image)){if(viewerImage?.image===image)closeViewer();saved.delete(i);changed=true;}
-  if(changed&&unlocked)paint();
+  if(changed&&unlocked){updateCount(slot,localEntries());paint();}
   return changed;
 }
 function usable(image){if(!image||!unlocked||busy)return false;if(expired(image)){pruneExpired();status('This screenshot expired after 24 hours.','bad');return false;}return true;}
 function syncLabel(text){$('syncState').textContent=text;}
+function paintUsage(){
+  const info=unlocked?summary:null;
+  const entries=info?info.slots.flatMap(s=>s.entries).filter(e=>e.expiresAt>Date.now()):[];
+  $('usageCount').textContent=info?entries.length+' / 50':'—';
+  $('usageBytes').textContent=info?(entries.reduce((n,e)=>n+e.storedBytes,0)/1000000).toFixed(2)+' MB':'—';
+  $('usageLatency').textContent=info?info.roundTripMs+' ms':'—';
+  $('usageText').textContent=info?info.textCount+'/5 · '+(info.textBytes/1000000).toFixed(2)+' MB':'—';
+  $('usageGemini').textContent=info?(info.geminiConfigured?'Configured':'Not configured'):'—';
+  $('usageRedisLatency').textContent=info?info.redisRoundTripMs+' ms':'—';
+  $('usageRedis').textContent=info?(info.stale?'Last check only':'Online'):'Not checked';
+  $('usageChecked').textContent=info?'Last checked: '+new Date(info.checkedAt).toLocaleString()+(info.stale?' · refresh for current usage':''):'Load the Vault to check usage.';
+}
+function setSummaryDirty(){if(summary)summary.stale=true;syncLabel('Changes saved · Load latest to refresh usage');}
+function updateCount(target,entries){
+ if(!summary)return;
+ const old=summary.slots[target-1];old.entries=entries.map(e=>({...e,storedBytes:e.storedBytes??old.entries.find(o=>o.index===e.index&&o.token===e.token)?.storedBytes??0}));
+}
+async function fetchSummary(){
+ const started=performance.now();
+ const r=await fetch('/api/vault?kind=summary',{headers:{'X-Vault-Request':'1'},cache:'no-store',credentials:'same-origin',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});
+ const d=await r.json().catch(()=>null);
+ if(!r.ok||!d){const e=Error(d?.error||'Usage request failed');e.status=r.status;throw e;}
+ if(!Array.isArray(d.slots)||d.slots.length!==5||d.slots.some((s,i)=>s.slot!==i+1||!Array.isArray(s.entries)||s.entries.length>MAX||new Set(s.entries.map(e=>e.index)).size!==s.entries.length||s.entries.some(e=>!Number.isInteger(e.index)||e.index<1||e.index>MAX||!validToken(e.token)||!Number.isSafeInteger(e.expiresAt)||!Number.isSafeInteger(e.storedBytes)||e.storedBytes<1))||!Number.isSafeInteger(d.checkedAt)||!Number.isSafeInteger(d.textCount)||d.textCount<0||d.textCount>5||!Number.isSafeInteger(d.textBytes)||d.textBytes<0||!Number.isSafeInteger(d.redisRoundTripMs)||d.redisRoundTripMs<0)throw Error('Unexpected usage response');
+ return {...d,roundTripMs:Math.round(performance.now()-started),stale:false};
+}
+function localEntries(){return [...saved].map(([index,image])=>({index,token:image.syncToken,expiresAt:image.expiresAt,storedBytes:image.storedBytes}));}
+
 function tile(image,index,isPending){
   const el=document.createElement('article');el.className='tile'+(isPending?' pending':'');
   const title=isPending?`Pending ${index+1}`:`Screenshot ${index}`;
@@ -55,8 +83,8 @@ async function request(method,body=null,target=slot,index=1){
   const d=await r.json().catch(()=>null);if(!r.ok||!d){const e=Error(d?.error||'Request failed ('+r.status+').');e.status=r.status;throw e;}return d;
 }
 function fail(e){if(e.status===401){unlocked=false;status('Session expired. Unlock again; pending images are retained in this tab.','bad');}else status(e.message||'Request failed. Pending images retained.','bad');}
-async function fetchSlot(target, previous=new Map()){
-  const list=await request('GET',null,target,'list');
+async function fetchSlot(target, previous=new Map(), entries=null){
+  const list=entries?{slot:target,entries}:await request('GET',null,target,'list');
   if(list.slot!==target||!Array.isArray(list.entries)||list.entries.length>MAX||new Set(list.entries.map(e=>e.index)).size!==list.entries.length||list.entries.some(e=>!Number.isInteger(e.index)||e.index<1||e.index>MAX||!validToken(e.token)||!Number.isSafeInteger(e.expiresAt)))throw Error('Unexpected image list. Previous slot retained.');
   const next=new Map(),changed=[];
   for(const e of list.entries){
@@ -68,34 +96,15 @@ async function fetchSlot(target, previous=new Map()){
   for(let offset=0;offset<changed.length;offset+=3){
     const group=changed.slice(offset,offset+3);
     const results=await Promise.all(group.map(index=>request('GET',null,target,index)));
-    results.forEach((d,i)=>{if(d.slot!==target||d.index!==group[i]||!validRevision(d.revision)||!(d.image===null||(d.image&&typeof d.image.data==='string'&&/^data:image\/(png|jpeg|webp);base64,/.test(d.image.data)&&typeof d.image.name==='string'&&Number.isInteger(d.image.bytes)&&validToken(d.image.syncToken)&&Number.isSafeInteger(d.image.expiresAt))))throw Error('Unexpected image response. Previous slot retained.');if(d.image&&!expired(d.image))next.set(d.index,{...d.image,revision:d.revision});});
+    results.forEach((d,i)=>{if(d.slot!==target||d.index!==group[i]||!validRevision(d.revision)||!(d.image===null||(d.image&&typeof d.image.data==='string'&&/^data:image\/(png|jpeg|webp);base64,/.test(d.image.data)&&typeof d.image.name==='string'&&Number.isInteger(d.image.bytes)&&Number.isSafeInteger(d.image.storedBytes)&&d.image.storedBytes>0&&validToken(d.image.syncToken)&&Number.isSafeInteger(d.image.expiresAt))))throw Error('Unexpected image response. Previous slot retained.');if(d.image&&!expired(d.image))next.set(d.index,{...d.image,revision:d.revision});});
   }return next;
 }
-function reconcile(next){
-  if(viewerImage&&[...saved.values()].includes(viewerImage.image)&&![...next.values()].includes(viewerImage.image))closeViewer();
-  pending=pending.filter(p=>!(p.attempted&&next.get(p.attempted)?.uploadId===p.uploadId));
-  for(const p of pending)p.attempted=null;
-  saved=next;
-}
-async function liveSync(){
-  if(document.visibilityState!=='visible'||!unlocked||busy||!ready||syncing)return;
-  pruneExpired();
-  const now=Date.now();if(now<retryAt||now-lastCheck<2000)return;
-  syncing=true;lastCheck=now;
-  const target=slot,version=generation,previous=saved;
-  const current=()=>unlocked&&!busy&&generation===version&&slot===target&&document.visibilityState==='visible';
-  try{
-    const next=await fetchSlot(target,previous);
-    if(!current())return;
-    for(const [i,image] of next)if(expired(image))next.delete(i);
-    const changed=next.size!==saved.size||[...next].some(([i,image])=>saved.get(i)!==image);
-    if(changed){reconcile(next);paint();status('Slot '+slot+' synced. '+saved.size+' saved screenshot(s).','good');}
-    failures=0;retryAt=0;syncLabel('Live sync · up to date');
-  }catch(e){
-    if(!current())return;
-    if(e.status===401){fail(e);paint();syncLabel('Live sync paused');}
-    else {failures++;retryAt=Date.now()+Math.min(60000,15000*2**Math.min(failures,2));syncLabel('Live sync paused · retrying');}
-  }finally{syncing=false;}
+// Event-driven refresh only. No setInterval, background polling, or retry timer.
+function resumeRefresh(){
+ if(document.visibilityState!=='visible'||!unlocked||!ready||pending.length||viewerImage)return;
+ if(busy){refreshPending=true;return;}
+ if(Date.now()-lastCheck<2000)return;
+ load(slot);
 }
 
 async function load(target=slot){
@@ -104,15 +113,18 @@ async function load(target=slot){
   if(switching&&pending.length&&!confirm('Discard pending screenshots if the other slot loads successfully?'))return;
   working(true);status('Loading slot '+target+'…');
   try{
-    const next=await fetchSlot(target,switching?new Map():saved);closeViewer();
+    const nextSummary=await fetchSummary();
+    const next=await fetchSlot(target,switching?new Map():saved,nextSummary.slots[target-1].entries);
+    if(switching||(viewerImage&&[...saved.values()].includes(viewerImage.image)&&![...next.values()].includes(viewerImage.image)))closeViewer();
+    summary=nextSummary;
     if(switching)pending=[];
     else {
       // Resolve an upload whose response was lost without creating a duplicate.
       pending=pending.filter(p=>!(p.attempted&&next.get(p.attempted)?.uploadId===p.uploadId));
       for(const p of pending)p.attempted=null;
     }
-    slot=target;saved=next;ready=true;lastCheck=Date.now();retryAt=0;failures=0;syncLabel('Live sync · up to date');status('Slot '+slot+' loaded. '+saved.size+' saved screenshot(s).','good');
-  }catch(e){fail(e);}finally{working(false);}
+    slot=target;saved=next;updateCount(slot,localEntries());ready=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded. '+saved.size+' saved screenshot(s).','good');
+  }catch(e){if(summary)summary.stale=true;fail(e);}finally{working(false);}
 }
 async function login(password){
   if(!password||busy)return;working(true);
@@ -123,12 +135,12 @@ async function login(password){
 async function start(){
   if(sessionStorage.getItem(lockKey)==='1'){status('Unlock to access screenshots.');paint();return;}
   working(true);let unauthorized=false;
-  try{saved=await fetchSlot(slot);ready=true;unlocked=true;lastCheck=Date.now();syncLabel('Live sync · up to date');status('Slot '+slot+' loaded.','good');}
+  try{const nextSummary=await fetchSummary();saved=await fetchSlot(slot,new Map(),nextSummary.slots[slot-1].entries);summary=nextSummary;updateCount(slot,localEntries());ready=true;unlocked=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded.','good');}
   catch(e){unauthorized=e.status===401;status(unauthorized?'Unlock to access screenshots.':e.message,unauthorized?'':'bad');}finally{working(false);}
   if(unauthorized&&sessionStorage.getItem('orbit-code-password-v1'))await login(sessionStorage.getItem('orbit-code-password-v1'));
 }
 async function select(files){
-  if(!unlocked||busy||!ready)return;
+  if(!unlocked||busy||!ready)return;pruneExpired();
   working(true);let added=0,skipped=0;
   try{for(const file of files){
     if(saved.size+pending.length>=MAX||!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>maxBytes){skipped++;continue;}
@@ -136,22 +148,22 @@ async function select(files){
   }status(added+' added. '+(skipped?skipped+' skipped (format, size or slot limit). ':'')+'Press Upload all when ready.',skipped?'bad':'good');}finally{working(false);}
 }
 async function upload(){
-  if(busy||!unlocked||!ready||!pending.length)return;
+  if(busy||!unlocked||!ready||!pending.length)return;pruneExpired();
   working(true);let count=0;
   try{while(pending.length){
     const p=pending[0];const index=Array.from({length:MAX},(_,i)=>i+1).find(i=>!saved.has(i));
     if(!index)throw Error('Slot is full. Pending images retained.');
     p.attempted=index;status('Uploading screenshot '+index+'…');
     const d=await request('PUT',{revision:'empty',name:p.name.slice(0,120),data:p.data,uploadId:p.uploadId},slot,index);
-    if(d.slot!==slot||d.index!==index||d.saved!==true||!validRevision(d.revision)||d.revision==='empty'||typeof d.name!=='string'||d.bytes!==p.bytes||!validToken(d.syncToken)||!Number.isSafeInteger(d.expiresAt))throw Error('Upload outcome unknown. Load latest before retrying.');
-    saved.set(index,{...p,name:d.name,bytes:d.bytes,revision:d.revision,updatedAt:d.updatedAt,expiresAt:d.expiresAt,syncToken:d.syncToken});pending.shift();count++;
+    if(d.slot!==slot||d.index!==index||d.saved!==true||!validRevision(d.revision)||d.revision==='empty'||typeof d.name!=='string'||d.bytes!==p.bytes||!Number.isSafeInteger(d.storedBytes)||d.storedBytes<1||!validToken(d.syncToken)||!Number.isSafeInteger(d.expiresAt))throw Error('Upload outcome unknown. Load latest before retrying.');
+    saved.set(index,{...p,name:d.name,bytes:d.bytes,revision:d.revision,updatedAt:d.updatedAt,expiresAt:d.expiresAt,syncToken:d.syncToken,storedBytes:d.storedBytes});pending.shift();count++;updateCount(slot,localEntries());setSummaryDirty();
   }status(count+' uploaded. Open the same slot on your phone.','good');}
   catch(e){ready=false;fail(e);if(e.status!==401)status(count+' uploaded. '+e.message+' Load latest to reconcile before retrying.','bad');}finally{working(false);}
 }
 function discardOne(image){if(busy)return;pending=pending.filter(p=>p!==image);paint();status('Pending screenshot discarded.');}
 async function remove(index,image){
   if(busy||!unlocked||!ready||!confirm('Permanently delete Screenshot '+index+'?'))return;
-  working(true);try{const d=await request('DELETE',{revision:image.revision},slot,index);if(d.slot!==slot||d.index!==index||d.deleted!==true||d.revision!=='empty')throw Error('Delete outcome unknown. Reload first.');saved.delete(index);closeViewer();status('Screenshot '+index+' deleted.','good');}catch(e){ready=false;fail(e);}finally{working(false);}
+  working(true);try{const d=await request('DELETE',{revision:image.revision},slot,index);if(d.slot!==slot||d.index!==index||d.deleted!==true||d.revision!=='empty')throw Error('Delete outcome unknown. Reload first.');saved.delete(index);updateCount(slot,localEntries());setSummaryDirty();closeViewer();status('Screenshot '+index+' deleted.','good');}catch(e){ready=false;fail(e);}finally{working(false);}
 }
 async function removeAll(){
   if(busy||!unlocked||!ready)return;
@@ -164,7 +176,7 @@ async function removeAll(){
   try{
     const d=await request('DELETE',{entries},target,'all');
     if(d.slot!==target||d.deleted!==true||d.count!==count)throw Error('Bulk deletion outcome unknown. Load latest before retrying.');
-    saved.clear();closeViewer();lastCheck=0;
+    saved.clear();updateCount(slot,[]);setSummaryDirty();closeViewer();
     status(`Slot ${target}: deleted ${count} screenshot(s).`,'good');
   }catch(e){ready=false;fail(e);if(e.status!==401)status(e.message+' Load latest before retrying.','bad');}
   finally{working(false);}
@@ -204,7 +216,7 @@ async function shareImage(image,title){
   catch(e){if(e.name!=='AbortError'){openImage(image,title);status('Could not share. Try Copy image.','bad');}}
 }
 function download(image){if(!usable(image))return;try{const url=URL.createObjectURL(imageFile(image)),a=document.createElement('a');a.href=url;a.download=image.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);status('Download requested.','good');}catch{status('Download failed.','bad');}}
-async function lock(){if(busy||!unlocked||(pending.length&&!confirm('Lock and discard pending screenshots?')))return;unlocked=false;ready=false;saved.clear();pending=[];closeViewer();$('password').value='';sessionStorage.setItem(lockKey,'1');working(true);try{await request('POST',{action:'logout'});status('Vault locked.');}catch{status('Local images cleared; server logout could not be confirmed.','bad');}finally{working(false);}}
+async function lock(){if(busy||!unlocked||(pending.length&&!confirm('Lock and discard pending screenshots?')))return;unlocked=false;ready=false;saved.clear();summary=null;pending=[];closeViewer();$('password').value='';sessionStorage.setItem(lockKey,'1');working(true);try{await request('POST',{action:'logout'});status('Vault locked.');}catch{status('Local images cleared; server logout could not be confirmed.','bad');}finally{working(false);}}
 $('login').onsubmit=e=>{e.preventDefault();login($('password').value);};
 for(const b of document.querySelectorAll('[data-slot]'))b.onclick=()=>{if(Number(b.dataset.slot)!==slot||!ready)load(Number(b.dataset.slot));};
 $('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('reload').onclick=()=>load();$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
@@ -212,9 +224,7 @@ $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{i
 $('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title);};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title);};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image);};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});
 $('preview').ondragover=e=>{e.preventDefault();if(unlocked&&!busy)$('preview').classList.add('drag');};$('preview').ondragleave=()=>$('preview').classList.remove('drag');$('preview').ondrop=e=>{e.preventDefault();$('preview').classList.remove('drag');select([...(e.dataTransfer?.files||[])]);};
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){pruneExpired();lastCheck=0;liveSync();}});
-window.addEventListener('focus',()=>{pruneExpired();liveSync();});
-window.addEventListener('pageshow',()=>{pruneExpired();liveSync();});
-setInterval(()=>{if(document.visibilityState==='visible'){pruneExpired();liveSync();}},SYNC_MS);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){pruneExpired();resumeRefresh();}});
+window.addEventListener('pageshow',e=>{if(e.persisted){pruneExpired();resumeRefresh();}});
 window.addEventListener('beforeunload',e=>{if(pending.length||busy){e.preventDefault();e.returnValue='';}});paint();start();
 })();

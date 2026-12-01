@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#202020">
   <meta name="description" content="Shared code vault for permitted development notes and snippets">
-  <title>Copilot</title>
+  <title>Code Vault | Copilot</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <style>
     :root {color-scheme:dark;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;--bg:#202020;--panel:#2d2d2d;--edge:#414141;--muted:#adadad;--white:#f6f6f6;--blue:#bdc9ff}
@@ -56,6 +56,7 @@
     .tabs{display:flex;gap:18px;align-items:center;font-size:13px;margin:20px 0 0}.tabs a{color:var(--blue);text-decoration:none}.tabs [aria-current]{color:#fff;border-bottom:2px solid var(--blue);padding-bottom:5px}
     @media(max-width:640px){.page{padding:15px 12px 36px}.card{padding:14px}.btn{flex:1 1 auto}.actions{gap:8px}#draftCode{min-height:52vh}.back{font-size:12px}}
   </style>
+<link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/orbit-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
 </head>
 <body>
   <div class="page">
@@ -112,6 +113,7 @@
   const MAX_BYTES = 3500000;
   const MAX_JSON_BYTES = 3950000;
   const slots = [...document.querySelectorAll('[data-slot]')];
+  let lastLoad = 0;
   let slot = 1, revision = null, ready = false, dirty = false, busy = false, unlocked = false;
   let manualLock = sessionStorage.getItem(LOCK_KEY) === '1';
   // Never persist the password in Vault storage. Existing chat credentials can bootstrap one session.
@@ -189,7 +191,7 @@
   function applyLoaded(data, target) {
     if (data.slot !== target || !validRevision(data.revision) || typeof data.title !== 'string' || typeof data.code !== 'string') throw new Error('Unexpected storage response. Previous text was kept.');
     // Do not change the displayed slot or editor until the requested load succeeds.
-    slot = target; revision = data.revision; ready = true;
+    slot = target; revision = data.revision; ready = true; lastLoad=Date.now();
     $('draftTitle').value = data.title;
     $('draftCode').value = data.code;
     $('savedAt').textContent = safeDate(data.updatedAt);
@@ -321,8 +323,12 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });
   window.addEventListener('beforeunload', e => { if (dirty) {e.preventDefault(); e.returnValue = '';} });
+  function resume(){if(document.visibilityState==='visible'&&unlocked&&ready&&!dirty&&!busy&&Date.now()-lastLoad>=2000)load();}
+  document.addEventListener('visibilitychange',resume);
+  window.addEventListener('pageshow',e=>{if(e.persisted)resume();});
   stats(); start();
 })();
   </script>
+<script src="./pwa.js" defer></script>
 </body>
 </html>

@@ -1,65 +1,61 @@
-# Orbit Code: personal Gemini-powered ABAP chat website
+# Orbit Workspace v2.0.0
 
-A browser-based coding assistant designed for SAP ABAP learning. No PowerShell is needed on the computer where you use the site.
+A personal Gemini-powered coding assistant with a cross-device Code and Screenshot Vault. Use only personal data or data expressly authorized for transfer to these external services.
 
 ## Features
 
-- Gemini 3.8 Flash or 3.5 Flash-Lite, both with listed API free tiers (subject to quotas and availability)
-- Code formatting and one-click code copy
-- Conversations saved locally in that browser, not in a central database
-- Server-side Gemini API key (never sent to the user's browser)
-- Website password (`APP_PASSWORD`) required for API calls
-- Multi-turn chat via Google's Interactions API
-- `/api/health` shows whether the server is configured (does not contact Google)
-- Responsive desktop and mobile layout
+- Gemini chat for ABAP learning; server-side API key and password protection.
+- Local IndexedDB chat storage, incremental rendering, ABAP highlighting, line numbers, code downloads and collapsible blocks.
+- Five independent permanent Code Vault slots and five Screenshot Vault slots (10 screenshots each, maximum 2.5 MB per image, 24-hour expiry).
+- On-demand refresh, slot counters, original image copy/share/download and bulk deletion with conflict protection.
+- Authenticated health and usage dashboard. Record sizes are serialized payload bytes, not entire account billing. Gemini configuration is not a live Gemini test.
+- Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
 
-## Deploy with your browser, no terminal commands needed
+## Upgrade from 1.6.0
 
-1. On a **personal device**, generate a **new** key at https://aistudio.google.com/api-keys . Revoke any previously shared keys.
-2. Create a **private** GitHub repository, e.g. `orbit-code`.
-3. Unzip the project. In GitHub, use **Add file → Upload files** and upload the contents of the `gemini-abap-chat` folder at the repository root. The `api/` folder must remain intact. Do not upload `.env` files or any actual API keys.
-4. Open https://vercel.com/new and sign in. Choose **Import Git Repository**, select your repository, and leave the framework preset as **Other** if asked.
-5. Under **Environment Variables** add:
-   - `GEMINI_API_KEY` = your fresh Gemini API key
-   - `APP_PASSWORD` = a long, unique password for your private website
-6. Click **Deploy**. If variables were entered after deployment, redeploy from Vercel so the server picks them up.
-7. Open the generated `https://<your-project>.vercel.app` link, enter the website password, then send: `Explain SAP ABAP internal tables in two sentences.`
-8. A response means the deployed site's backend can reach Gemini. Separately, check whether the website itself is accessible from the office laptop under company policies.
+See `UPGRADE_V2.0.0.md`. Copy the update into the existing repository; do not replace the entire repository. Redis keys and existing Vercel environment variables are unchanged. Remove only the five obsolete Firebase files specified in the upgrade instructions. Keep `api/vault.js`.
 
-**No API key ever belongs in `app.js`, `index.html`, GitHub commits, screenshots, or chat messages.**
+## Deploy
 
-## How traffic flows
+1. On a personal device, create a new key at https://aistudio.google.com/api-keys if needed. Never commit real credentials or `.env` files.
+2. Import the repository into Vercel with the `Other` framework preset. Keep `api/` at the repository root.
+3. Set `GEMINI_API_KEY` and `APP_PASSWORD` in Vercel. The Vault uses existing `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Optional existing `VAULT_PASSWORD` and `VAULT_SESSION_SECRET` settings are supported.
+4. Deploy. Open the site and authenticate. Use test data to validate the app.
+5. Check Vercel logs for errors. Check provider dashboards for actual billing and quota.
 
-Browser → `your-site.vercel.app/api/chat` (password checked) → Google Gemini Interactions API → response displayed in browser.
+## Data and requests
 
-The office browser sends requests only to **your site's domain**. The website's backend contacts Google. This arrangement should only be used on networks and for data where the deployment is authorized; it does not imply approval from an employer.
+Chat uses the existing Gemini Interactions API and sends a prompt, selected model and previous interaction ID. The full local history is not repeatedly uploaded. The model selector matches the current backend allowlist; provider availability and free quotas may change.
 
-## API model choices
+Vault uses Redis through Vercel functions. There is no recurring timer. Opening or returning to the Vault, changing slots or clicking Load latest triggers requests as needed. Pending edits and open screenshot viewers are protected against automatic replacement. The dashboard obtains a metadata summary for five screenshot slots and text record sizes in one HTTP request; Redis commands within that request may have separate billing implications. Image bytes are loaded only for the selected slot. Data may become stale until the next refresh.
 
-Uses the Gemini Interactions API `POST https://generativelanguage.googleapis.com/v1beta/interactions` with `Api-Revision: 2026-05-20`. Model availability, rate limits and prices may change. See https://aistudio.google.com/docs/pricing .
+The first chat load migrates valid existing localStorage history transactionally; old data is removed only after success. Chat storage remains browser-local and is not backed up to Redis. Clearing website storage removes local chats; installing the PWA may use a separate browser storage context, depending on the platform. If IndexedDB fails, the original legacy data is kept and new chat changes are session-only.
+
+## Install
+
+- iPhone: open the site in Safari, tap Share, Add to Home Screen, then Open as Web App if offered.
+- Windows: use the install option in a supported Edge or Chrome browser. Managed-device policies may disallow installation.
+
+## Checks
+
+Run `npm run check` from the repository root (Node 20+). It runs syntax checks and the 17 current Vault and local feature tests. `tests/fallback.test.mjs` is a pre-existing test suite for a model fallback backend that is not implemented in the current `api/chat.js`; it is deliberately excluded from this release's checks, not reported as passing.
 
 ## Security notes
 
-- This is a private personal demo, not an enterprise-ready confidential-code tool. The site password is stored in sessionStorage for convenience; chats are stored in localStorage on that browser.
-- The default Gemini **free tier can use prompts to improve Google's products**. Avoid confidential company/client data and secrets unless your organization explicitly approves the provider, deployment, data handling, and tier.
-- Anyone with your website password can consume your Google quota; do not share it. For wider use, implement enterprise login, audit logging, persistent rate limits, and approved data retention before deployment.
-- Local chat history is not synced across devices. Clearing browser site storage deletes it.
-- Never put API keys or passwords in the repository or in frontend code.
+- This personal demo is not an enterprise-ready confidential-code tool. Use only approved providers and deployments for authorized data.
+- The website password is stored in sessionStorage in chat; Vault uses HttpOnly signed session cookies. API keys remain server-side.
+- Gemini free-tier prompt handling may differ from paid/enterprise terms. Verify the provider's terms and organizational approvals before sharing data.
+- Do not expose workplace source code, credentials or client information in a public repository or personal service.
+- The service worker does not store API responses or private Vault content in Cache Storage.
+- For wider deployment, implement approved identity, audit and quota controls.
 
 ## Troubleshooting
 
-- **Site shows a 404 on `/api/health`:** Vercel likely didn't recognize the repository structure; check that `api/` is at repo root.
-- **Setup required / 503:** Set both environment variables in Vercel and redeploy.
-- **Incorrect website password / 401:** Enter exactly the value of `APP_PASSWORD`.
-- **Gemini rejected key / 401:** Replace the Gemini key in Vercel with a valid fresh key.
-- **Gemini API returned 403:** Verify AI Studio project/model access.
-- **Gemini quota / 429:** Try a lighter model or check AI Studio usage limits.
-- **Site opens but answers fail:** The website server can be reached but its outbound Google API call may be failing. Check Vercel deployment logs.
-- **Website cannot load on a managed laptop:** Its network policy may block Vercel-hosted sites. Do not try to defeat the restriction; request access through the approved company process.
+- `401`: check website or Vault password; if the API rejected the Gemini key, inspect the server error and provider project.
+- `429`: inspect Gemini or Redis quotas as appropriate.
+- `503`: check deployment environment variables.
+- Vault summary errors: check Vercel and Upstash logs; use Load latest after reconnecting.
+- Missing old chat history: do not clear site storage. Check the original browser/profile and the IndexedDB migration status.
+- Managed device blocks access: use the approved access process; do not bypass organizational policy.
 
-## Source references
-
-- Google Interactions API: https://aistudio.google.com/docs/interactions-overview
-- Google API getting started: https://aistudio.google.com/docs/get-started
-- Vercel functions: https://vercel.com/docs/functions
-- Vercel deploy from Git: https://vercel.com/docs/git
+References: https://aistudio.google.com/docs/interactions-overview , https://aistudio.google.com/docs/pricing , https://vercel.com/docs/functions , https://vercel.com/docs/git

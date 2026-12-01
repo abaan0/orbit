@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.0.0] - 2026-12-01
+
+### Added
+- Screenshot counts for all five slots.
+- On-demand health and usage dashboard: saved image and text record counts and sizes, request latency, Redis connectivity, Gemini configuration.
+- Installable Orbit PWA with icons and Vault shortcuts.
+- ABAP code highlighting, line numbers, source download and collapsible long code blocks.
+- IndexedDB local conversation storage and transactional migration from existing localStorage.
+
+### Improved
+- No periodic polling: refresh when opening, returning to, switching slots in, or manually reloading the Vault. Protect pending images and unsaved text.
+- Retrieve slot metadata together; download only new or changed images in the selected slot.
+- Persist only changed chat threads; append new messages to the current chat rather than rebuilding it.
+- Stop sending full unused chat history. Retain interaction IDs for multi-turn chats.
+- Match the chat model selector to the two models accepted by the existing backend.
+- Remove obsolete Firebase modules and configuration (see upgrade instructions).
+- Preserve existing Redis keys, 24-hour image expiry, bulk delete, authentication and text storage.
+
+### Testing
+- 17 automated tests pass, including mock Redis regression tests, metadata summaries, migration parsing, code highlighting and absence of periodic polling.
+- JavaScript syntax checks pass for all changed scripts.
+- Browser and live service checks remain required; local browser navigation was blocked by administrator policy.
+
+## [1.6.0] - 2026-12-01
+- Bulk screenshot deletion with confirmation and cross-device conflict protection.
+- Colour-coded screenshot controls.
+
+## [1.5.0] - 2026-12-01
+- 24-hour screenshot expiration and live synchronization.
+- Metadata-only periodic checks, with downloads for changed images only.
+
 ## [1.4.0] - 2026-11-30
 
 ### Added
@@ -15,7 +46,6 @@
 ### Compatibility
 - Backward compatible with existing saved screenshots.
 - Existing Code Vault functionality retained.
-
 
 ## [1.3.0] - 2026-11-30
 ### Added

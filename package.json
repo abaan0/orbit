@@ -1,11 +1,12 @@
 {
   "name": "gemini-abap-chat",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Personal browser-based ABAP coding assistant with Gemini API on Vercel",
+  "description": "Personal coding workspace, ABAP chat and cross-device Vault",
   "engines": { "node": ">=20" },
   "scripts": {
-    "check": "node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --test tests/vault.test.js"
+    "test": "node --test tests/vault.test.js tests/local-features.test.mjs",
+    "check": "node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --check chat-store.js && node --check code-viewer.js && node --check screenshot-vault.js && node --check pwa.js && node --check sw.js && npm test"
   }
 }

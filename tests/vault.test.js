@@ -43,7 +43,35 @@ before(() => {
     } else if (op === 'EVAL') {
       const [script, count, ...rest] = args;
       const keys=rest.slice(0,Number(count)),argv=rest.slice(Number(count)),key=keys[0];
-      if (script.includes('local expected = cjson.decode(ARGV[1])')) {
+      if (script.includes('local function scanSlot(KEYS)')) {
+        assert.equal(keys.length,60);
+        assert.match(script,/redis.call\('STRLEN', KEYS\[idx\+1\]\)/);
+        if(failGET){failGET=false;throw new Error('simulated network failure');}
+        const now=Number(argv[0]),ttl=Number(argv[1]),rows=[];
+        for(let slot=0;slot<5;slot++){
+          const group=keys.slice(slot*11,slot*11+11),meta=group[0];
+          const hash=hashes.get(meta)||new Map();hashes.set(meta,hash);
+          if(hash.get('initialized')!=='1'){
+            for(let i=1;i<group.length;i++){
+              const raw=get(group[i]);if(raw===null)continue;imageBodyReads++;
+              let created=now;try{const t=Number(JSON.parse(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
+              const expiresAt=created+ttl;
+              if(expiresAt<=now){db.delete(group[i]);expiry.delete(group[i]);hash.delete(String(i));}
+              else{expiry.set(group[i],expiresAt);hash.set(String(i),JSON.stringify({token:createHash('sha1').update(raw).digest('hex'),expiresAt}));}
+            }
+            hash.set('initialized','1');
+          }
+          const entries=[];let bytes=0;
+          for(let i=1;i<group.length;i++){
+            const entry=hash.get(String(i));if(!entry||JSON.parse(entry).expiresAt<=now)continue;
+            const raw=get(group[i]);if(!raw)continue;
+            const length=Buffer.byteLength(raw);entries.push([i,entry,length]);bytes+=length;
+          }
+          rows.push([entries,bytes]);
+        }
+        const texts=keys.slice(55).map(k=>get(k)).filter(Boolean);
+        result=[rows,texts.length,texts.reduce((n,raw)=>n+Buffer.byteLength(raw),0)];
+      } else if (script.includes('local expected = cjson.decode(ARGV[1])')) {
         assert.equal(keys.length,11);
         assert.match(script,/redis.call\('EXISTS', KEYS\[i\]\)/);
         if(failGET){failGET=false;throw new Error('simulated network failure');}
@@ -343,7 +371,7 @@ test('session changes when password changes; login attempts capped',async()=>{
 });
 
 // Exercise the actual browser fetch/cache logic in an isolated JS context, without a real iPhone.
-test('live sync reuses unchanged images, fetches replacements, removes deleted entries and skips expired images',async()=>{
+test('event-driven refresh reuses unchanged images, fetches replacements, removes deleted entries and skips expired images',async()=>{
   const {readFile}=await import('node:fs/promises');
   const {runInNewContext}=await import('node:vm');
   const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');
@@ -356,10 +384,10 @@ test('live sync reuses unchanged images, fetches replacements, removes deleted e
   const context={Date,Map,Set,AbortSignal,fetch:async(url)=>{
     const index=url.split('index=')[1];calls.push(index);
     const entry=entries.find(e=>String(e.index)===index);
-    const d=index==='list'?{slot:1,entries}:{slot:1,index:Number(index),revision:'a'.repeat(64),image:entry?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,syncToken:entry.token,expiresAt:entry.expiresAt}:null};
+    const d=index==='list'?{slot:1,entries}:{slot:1,index:Number(index),revision:'a'.repeat(64),image:entry?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,storedBytes:123,syncToken:entry.token,expiresAt:entry.expiresAt}:null};
     return {ok:true,json:async()=>d};
   }};
-  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,liveSync,expired};\n})();',context);
+  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,resumeRefresh,expired};\n})();',context);
   const first=await context.check.fetchSlot(1);
   assert.deepEqual(calls,['list','1']);assert.equal(first.size,1);
   calls.length=0;
@@ -373,5 +401,27 @@ test('live sync reuses unchanged images, fetches replacements, removes deleted e
   assert.equal(removed.size,0);assert.deepEqual(calls,['list']);
   // Hidden pages do not even request metadata.
   context.document={visibilityState:'hidden'};calls.length=0;
-  await context.check.liveSync();assert.deepEqual(calls,[]);
+  context.check.resumeRefresh();assert.deepEqual(calls,[]);
+});
+
+
+test('usage summary is authenticated, read-only, counts all slots, excludes expired values and avoids image body reads after migration',async()=>{
+  assert.equal((await call('GET',{kind:'summary'})).status,401);
+  // A fresh cookie without consuming another login in the existing mock rate limiter.
+  db.delete(limiter);const cookie=(await login()).cookie;
+  const first=await call('GET',{kind:'summary',cookie});assert.equal(first.status,200);
+  assert.equal(first.data.slots.length,5);assert.equal(first.data.redis,'online');
+  assert.equal(first.data.totalCount,first.data.slots.reduce((n,s)=>n+s.count,0));
+  assert.equal(first.data.storedBytes,first.data.slots.reduce((n,s)=>n+s.storedBytes,0));
+  assert.equal(first.data.textCount,[1,2,3,4,5].filter(i=>get(slotKey(i))!==null).length);
+  assert.equal(first.data.textBytes,[1,2,3,4,5].map(i=>get(slotKey(i))).filter(Boolean).reduce((n,r)=>n+Buffer.byteLength(r),0));
+  const count=imageBodyReads;
+  const second=await call('GET',{kind:'summary',cookie});assert.equal(second.status,200);assert.equal(imageBodyReads,count);
+  assert.equal(JSON.stringify(second.data).includes('data:image/'),false);
+  assert.equal((await call('DELETE',{kind:'summary',cookie})).status,405);
+  // Seed an isolated slot image with metadata and an expired TTL to check exclusion.
+  const k=imageKey(5,10),h=hashes.get(metaKey(5));
+  db.set(k,'legacy expired');expiry.set(k,Date.now()-1);h.set('10',JSON.stringify({token:'a'.repeat(40),expiresAt:Date.now()-1}));
+  const third=await call('GET',{kind:'summary',cookie});assert.equal(third.data.slots[4].entries.some(e=>e.index===10),false);
+  assert.equal(imageBodyReads,count);
 });
