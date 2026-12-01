@@ -9,6 +9,8 @@ const MAX_SLOT = 5;
 const IMAGE_PREFIX = 'orbit:shared-screenshot-vault:v1:';
 const MAX_IMAGE_BYTES = 2_500_000;
 const MAX_IMAGES = 10;
+const IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const imageMetaKey = slot => IMAGE_PREFIX + 'meta:' + slot;
 // Position 1 keeps the original V1.2/V1.3 key.
 const imageKey = (slot,index) => IMAGE_PREFIX + slot + (index === 1 ? '' : ':' + index);
 const COOKIE = '__Secure-orbit_vault';
@@ -31,6 +33,57 @@ if ARGV[3] == 'delete' then
   redis.call('DEL', KEYS[1])
 else
   redis.call('SET', KEYS[1], ARGV[4])
+end
+return 1`;
+// Metadata contains only random revision tokens and expiration times (no images).
+// Migrate legacy screenshots once per slot; the original key and bytes stay unchanged.
+// A list request thereafter reads only this small hash, not the image records.
+const IMAGE_READ_SCRIPT = `
+local now = tonumber(ARGV[1])
+local lifetime = tonumber(ARGV[2])
+local meta = KEYS[1]
+if redis.call('HGET', meta, 'initialized') ~= '1' then
+  for i = 2, #KEYS do
+    local raw = redis.call('GET', KEYS[i])
+    if raw then
+      local ok, obj = pcall(cjson.decode, raw)
+      local created = now
+      if ok and type(obj) == 'table' then
+        local t = tonumber(obj.updatedAt)
+        if t and t > 0 and t <= now then created = t end
+      end
+      local expires = math.floor(created + lifetime)
+      if expires <= now then
+        redis.call('DEL', KEYS[i])
+        redis.call('HDEL', meta, tostring(i-1))
+      else
+        redis.call('PEXPIREAT', KEYS[i], expires)
+        redis.call('HSET', meta, tostring(i-1), cjson.encode({token=redis.sha1hex(raw),expiresAt=expires}))
+      end
+    end
+  end
+  redis.call('HSET', meta, 'initialized', '1')
+end
+if ARGV[3] == 'list' then
+  return redis.call('HGETALL', meta)
+end
+local idx = tonumber(ARGV[3])
+local raw = redis.call('GET', KEYS[idx+1])
+local entry = redis.call('HGET', meta, tostring(idx))
+return {raw or false, entry or false}`;
+const IMAGE_CAS_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if ARGV[1] == 'empty' then
+  if current then return 0 end
+else
+  if not current or current ~= ARGV[2] then return 0 end
+end
+if ARGV[3] == 'delete' then
+  redis.call('DEL', KEYS[1])
+  redis.call('HDEL', KEYS[2], ARGV[5])
+else
+  redis.call('SET', KEYS[1], ARGV[4], 'PXAT', ARGV[6])
+  redis.call('HSET', KEYS[2], ARGV[5], ARGV[7])
 end
 return 1`;
 const LOGIN_SCRIPT = `
@@ -113,13 +166,31 @@ function parseImage(value) {
   const stem = value.name.replace(/[^a-zA-Z0-9._ -]/g,'_').replace(/\.[^.]*$/,'').slice(0,100).trim() || 'screenshot';
   return {name:stem+'.'+(match[1]==='jpeg'?'jpg':match[1]), data:value.data, bytes:bytes.length};
 }
+function imageMetadata(value) {
+  if (typeof value !== 'string') return null;
+  const m = JSON.parse(value);
+  if (typeof m?.token !== 'string' || !/^[a-f0-9-]{36,64}$/.test(m.token) || !Number.isSafeInteger(m.expiresAt)) throw Error('Invalid image metadata');
+  return m;
+}
+async function imageRead(slot, index) {
+  const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1))];
+  return redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)]);
+}
 async function imageSlot(req, res, slot, body) {
   if (req.query?.index === 'list') {
     if (req.method !== 'GET') return reply(res,405,{error:'List is read-only.'});
-    const indices = Array.from({length:MAX_IMAGES},(_,i)=>i+1);
-    const exists = await Promise.all(indices.map(i=>redisCommand(['EXISTS',imageKey(slot,i)])));
-    if (exists.some(n=>n!==0 && n!==1)) throw new Error('Invalid image list');
-    return reply(res,200,{slot,indices:indices.filter((_,i)=>exists[i]===1)});
+    const fields = await imageRead(slot,'list');
+    if (!Array.isArray(fields) || fields.length % 2) throw Error('Invalid image list');
+    const entries = [];
+    const now = Date.now();
+    for (let i=0;i<fields.length;i+=2) {
+      const index = Number(fields[i]);
+      if (!Number.isInteger(index) || index<1 || index>MAX_IMAGES) continue;
+      const m = imageMetadata(fields[i+1]);
+      if (m && m.expiresAt>now) entries.push({index,...m});
+    }
+    entries.sort((a,b)=>a.index-b.index);
+    return reply(res,200,{slot,indices:entries.map(e=>e.index),entries});
   }
   const index = req.query?.index === undefined ? 1 : Number(req.query.index);
   if (!Number.isInteger(index) || index < 1 || index > MAX_IMAGES || Array.isArray(req.query?.index)) return reply(res,400,{error:'Choose an image from 1 to 10.'});
@@ -127,27 +198,31 @@ async function imageSlot(req, res, slot, body) {
   let image = null;
   if (req.method === 'PUT') {
     image = parseImage(body);
-    if (!image) return reply(res, 400, {error:'Choose a valid PNG, JPEG or WebP screenshot up to 2.5 MB.'});
+    if (!image) return reply(res,400,{error:'Choose a valid PNG, JPEG or WebP screenshot up to 2.5 MB.'});
   }
   if (req.method !== 'GET' && !validRevision(body?.revision)) return reply(res,428,{error:'Load the screenshot slot before changing it.'});
-  const raw = await redisCommand(['GET',key]);
+  const values = await imageRead(slot,index);
+  if (!Array.isArray(values) || values.length!==2) throw Error('Invalid image read');
+  const raw = values[0] || null;
+  const meta = imageMetadata(values[1]);
   const revision = revisionOf(raw);
   let current = null;
   if (raw != null) {
-    const record = JSON.parse(raw);
-    const validated = parseImage(record);
-    if (!validated) throw new Error('Invalid saved image');
-    current = {...validated, updatedAt:Number(record.updatedAt)||null, uploadId:typeof record.uploadId === 'string' ? record.uploadId : null};
+    const record = JSON.parse(raw), validated = parseImage(record);
+    if (!validated || !meta) throw Error('Invalid saved image');
+    if (meta.expiresAt > Date.now()) current = {...validated,updatedAt:Number(record.updatedAt)||null,uploadId:typeof record.uploadId==='string'?record.uploadId:null,expiresAt:meta.expiresAt,syncToken:meta.token};
   }
-  if (req.method === 'GET') return reply(res,200,{slot,index,image:current,revision});
+  if (req.method === 'GET') return reply(res,200,{slot,index,image:current,revision:current?revision:MISSING_REVISION});
   if (revision !== body.revision) return reply(res,409,{error:'Screenshot changed on another device. Download your local selection before loading the latest version.'});
   const uploadId = typeof body?.uploadId === 'string' && /^[a-f0-9-]{36}$/.test(body.uploadId) ? body.uploadId : null;
-  const record = image ? {...image,updatedAt:Date.now(),writeId:randomUUID(),uploadId} : null;
+  const updatedAt=Date.now(), expiresAt=updatedAt+IMAGE_TTL_MS;
+  const record = image ? {...image,updatedAt,expiresAt,writeId:randomUUID(),uploadId} : null;
   const nextRaw = record ? JSON.stringify(record) : '';
-  const changed = await redisCommand(['EVAL',CAS_SCRIPT,'1',key,raw == null ? 'empty' : 'present',raw ?? '',req.method === 'DELETE' ? 'delete' : 'save',nextRaw]);
+  const nextMeta = record ? JSON.stringify({token:record.writeId,expiresAt}) : '';
+  const changed = await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,'2',key,imageMetaKey(slot),raw==null?'empty':'present',raw??'',req.method==='DELETE'?'delete':'save',nextRaw,String(index),String(expiresAt),nextMeta]);
   if (Number(changed) !== 1) return reply(res,409,{error:'Another device changed this screenshot. Your local selection was not cleared.'});
   if (!record) return reply(res,200,{slot,index,deleted:true,revision:MISSING_REVISION});
-  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt:record.updatedAt});
+  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt,expiresAt,syncToken:record.writeId});
 }
 
 export default async function handler(req, res) {

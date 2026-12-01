@@ -1,9 +1,21 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import handler from '../api/vault.js';
 
 // Mock Upstash's REST interface. No real database, secrets or workplace code needed.
 const db = new Map();
+const expiry = new Map();
+const hashes = new Map();
+const actualNow = Date.now;
+let clockOffset = 0;
+let imageBodyReads = 0;
+const get = key => {
+  if (expiry.has(key) && expiry.get(key)<=Date.now()) {db.delete(key);expiry.delete(key);}
+  return db.get(key) ?? null;
+};
+const imageKey = (slot,index=1) => 'orbit:shared-screenshot-vault:v1:'+slot+(index===1?'':':'+index);
+const metaKey = slot=>'orbit:shared-screenshot-vault:v1:meta:'+slot;
 const originalFetch = globalThis.fetch;
 const originalEnv = {...process.env};
 let beforeCAS = null;
@@ -12,6 +24,7 @@ const slotKey = n => 'orbit:shared-code-vault:v1:' + n;
 const limiter = 'orbit:vault:login-limit:v1';
 const password = 'test-only-a-long-random-password';
 before(() => {
+  Date.now = () => actualNow()+clockOffset;
   process.env.APP_PASSWORD = password;
   delete process.env.VAULT_PASSWORD;
   delete process.env.VAULT_SESSION_SECRET;
@@ -24,13 +37,44 @@ before(() => {
     let result;
     if (op === 'GET') {
       if (failGET) { failGET = false; throw new Error('simulated network failure'); }
-      result = db.get(args[0]) ?? null;
+      result = get(args[0]);
     } else if (op === 'EXISTS') {
       result = db.has(args[0]) ? 1 : 0;
     } else if (op === 'EVAL') {
-      const [script, count, key, ...argv] = args;
-      assert.equal(count, '1');
-      if (script.includes("redis.call('INCR'")) {
+      const [script, count, ...rest] = args;
+      const keys=rest.slice(0,Number(count)),argv=rest.slice(Number(count)),key=keys[0];
+      if (script.includes("redis.call('HGETALL', meta)")) {
+        assert.equal(keys.length,11);
+        if(failGET){failGET=false;throw new Error('simulated network failure');}
+        const [nowRaw,ttlRaw,mode]=argv,now=Number(nowRaw),ttl=Number(ttlRaw);
+        const hash=hashes.get(key)||new Map();hashes.set(key,hash);
+        if(hash.get('initialized')!=='1'){
+          for(let i=1;i<keys.length;i++){
+            const raw=get(keys[i]);if(raw===null)continue;
+            imageBodyReads++;
+            let created=now;try{const t=Number(JSON.parse(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
+            const expiresAt=created+ttl;
+            if(expiresAt<=now){db.delete(keys[i]);expiry.delete(keys[i]);hash.delete(String(i));}
+            else{expiry.set(keys[i],expiresAt);hash.set(String(i),JSON.stringify({token:createHash('sha1').update(raw).digest('hex'),expiresAt}));}
+          }
+          hash.set('initialized','1');
+        }
+        if(mode==='list')result=[...hash].flat();
+        else{imageBodyReads++;result=[get(keys[Number(mode)]),hash.get(mode)??null];}
+      } else if (script.includes("redis.call('HSET', KEYS[2]")) {
+        assert.equal(keys.length,2);assert.match(script,/'PXAT'/);
+        if(beforeCAS){const fn=beforeCAS;beforeCAS=null;fn(key);}
+        const old=get(key),[kind,expected,action,raw,index,expiresAt,metadata]=argv;
+        const matches=kind==='empty'?old===null:old===expected;
+        if(!matches)result=0;
+        else {
+          const hash=hashes.get(keys[1]);assert.ok(hash);
+          if(action==='delete'){db.delete(key);expiry.delete(key);hash.delete(index);}
+          else{db.set(key,raw);expiry.set(key,Number(expiresAt));hash.set(index,metadata);}
+          result=1;
+        }
+      } else if (script.includes("redis.call('INCR'")) {
+        assert.equal(count,'1');
         const n = Number(db.get(key) || 0);
         if (n >= Number(argv[0])) result = 0;
         else { db.set(key, String(n + 1)); result = 1; }
@@ -48,6 +92,7 @@ before(() => {
   };
 });
 after(() => {
+  Date.now = actualNow;
   globalThis.fetch = originalFetch;
   for (const key of Object.keys(process.env)) if (!Object.hasOwn(originalEnv,key)) delete process.env[key];
   Object.assign(process.env,originalEnv);
@@ -176,6 +221,53 @@ test('ten independently stored screenshots, legacy key compatibility and slot is
   assert.equal((await call('GET',{cookie,kind,slot})).data.image.name,'legacy.png');
   assert.deepEqual((await call('GET',{cookie,slot})).data,beforeText);
 });
+test('new images expire after exactly 24 hours; list polls return metadata only, text stays permanent',async()=>{
+  db.delete(limiter);
+  const kind='image',slot=5,index=1,ttl=86400000;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const {cookie}=await login();
+  const beforeText=(await call('GET',{cookie,slot})).data;
+  const t=await call('PUT',{cookie,slot,body:{title:'permanent',code:'keep',revision:beforeText.revision}});
+  assert.equal(t.status,200);
+  const s=await call('PUT',{cookie,kind,slot,index,body:{name:'temp.png',data,revision:'empty'}});
+  assert.equal(s.status,200);assert.equal(s.data.expiresAt-s.data.updatedAt,ttl);
+  assert.equal(expiry.get(imageKey(slot,index)),s.data.expiresAt);
+  assert.equal(expiry.has(slotKey(slot)),false);
+  const reads=imageBodyReads;
+  const list=await call('GET',{cookie,kind,slot,index:'list'});
+  assert.deepEqual(list.data.entries,[{index,token:s.data.syncToken,expiresAt:s.data.expiresAt}]);
+  assert.equal(JSON.stringify(list.data).includes(data),false);
+  assert.equal(imageBodyReads,reads);
+  const loaded=await call('GET',{cookie,kind,slot,index});
+  assert.equal(loaded.data.image.expiresAt,s.data.expiresAt);assert.equal(loaded.data.image.syncToken,s.data.syncToken);
+  const replacement=await call('PUT',{cookie,kind,slot,index,body:{name:'replacement.png',data,revision:s.data.revision}});
+  assert.notEqual(replacement.data.syncToken,s.data.syncToken);
+  try {
+    clockOffset=replacement.data.expiresAt-actualNow()+1;
+    const fresh=(await login()).cookie;
+    assert.deepEqual((await call('GET',{cookie:fresh,kind,slot,index:'list'})).data.indices,[]);
+    assert.equal((await call('GET',{cookie:fresh,kind,slot,index})).data.image,null);
+    assert.equal(get(imageKey(slot,index)),null);
+    assert.equal((await call('GET',{cookie:fresh,slot})).data.code,'keep');
+    assert.equal((await call('PUT',{cookie:fresh,kind,slot,index,body:{name:'again.png',data,revision:'empty'}})).status,200);
+  } finally {clockOffset=0;}
+});
+test('legacy screenshots acquire remaining lifetime on first slot access; expired ones are removed',async()=>{
+  const kind='image',slot=1,ttl=86400000;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  // Simulate a slot that has never been opened since the upgrade.
+  hashes.delete(metaKey(slot));
+  const recent=Date.now()-3600000;
+  db.set(imageKey(slot,1),JSON.stringify({name:'recent.png',data,updatedAt:recent}));expiry.delete(imageKey(slot,1));
+  db.set(imageKey(slot,2),JSON.stringify({name:'old.png',data,updatedAt:Date.now()-ttl-1000}));expiry.delete(imageKey(slot,2));
+  const {cookie}=await login();
+  const list=await call('GET',{cookie,kind,slot,index:'list'});
+  assert.deepEqual(list.data.indices,[1]);assert.equal(list.data.entries[0].expiresAt,recent+ttl);
+  assert.equal(expiry.get(imageKey(slot,1)),recent+ttl);assert.equal(db.has(imageKey(slot,2)),false);
+  const read=await call('GET',{cookie,kind,slot,index:1});
+  assert.equal(read.data.image.data,data);assert.equal(read.data.image.syncToken,list.data.entries[0].token);
+  assert.equal(expiry.get(imageKey(slot,1)),recent+ttl);
+});
 test('session changes when password changes; login attempts capped',async()=>{
   const cookie=(await login()).cookie;
   process.env.APP_PASSWORD='a-different-test-password';
@@ -183,4 +275,38 @@ test('session changes when password changes; login attempts capped',async()=>{
   process.env.APP_PASSWORD=password;
   db.set(limiter,'15');
   assert.equal((await login()).status,429);
+});
+
+// Exercise the actual browser fetch/cache logic in an isolated JS context, without a real iPhone.
+test('live sync reuses unchanged images, fetches replacements, removes deleted entries and skips expired images',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const {runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');
+  const boundary=source.indexOf("$('login').onsubmit");
+  assert.ok(boundary>0);
+  const calls=[];
+  const token1='11111111-1111-4111-8111-111111111111', token2='22222222-2222-4222-8222-222222222222';
+  const deadline=Date.now()+86400000;
+  let entries=[{index:1,token:token1,expiresAt:deadline}];
+  const context={Date,Map,Set,AbortSignal,fetch:async(url)=>{
+    const index=url.split('index=')[1];calls.push(index);
+    const entry=entries.find(e=>String(e.index)===index);
+    const d=index==='list'?{slot:1,entries}:{slot:1,index:Number(index),revision:'a'.repeat(64),image:entry?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,syncToken:entry.token,expiresAt:entry.expiresAt}:null};
+    return {ok:true,json:async()=>d};
+  }};
+  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,liveSync,expired};\n})();',context);
+  const first=await context.check.fetchSlot(1);
+  assert.deepEqual(calls,['list','1']);assert.equal(first.size,1);
+  calls.length=0;
+  const unchanged=await context.check.fetchSlot(1,first);
+  assert.deepEqual(calls,['list']);assert.equal(unchanged.get(1),first.get(1));
+  calls.length=0;entries=[{index:1,token:token2,expiresAt:deadline}];
+  const replacement=await context.check.fetchSlot(1,unchanged);
+  assert.deepEqual(calls,['list','1']);assert.equal(replacement.get(1).syncToken,token2);
+  calls.length=0;entries=[{index:2,token:token1,expiresAt:Date.now()-1}];
+  const removed=await context.check.fetchSlot(1,replacement);
+  assert.equal(removed.size,0);assert.deepEqual(calls,['list']);
+  // Hidden pages do not even request metadata.
+  context.document={visibilityState:'hidden'};calls.length=0;
+  await context.check.liveSync();assert.deepEqual(calls,[]);
 });
