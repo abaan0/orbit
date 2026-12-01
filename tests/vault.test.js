@@ -43,7 +43,27 @@ before(() => {
     } else if (op === 'EVAL') {
       const [script, count, ...rest] = args;
       const keys=rest.slice(0,Number(count)),argv=rest.slice(Number(count)),key=keys[0];
-      if (script.includes("redis.call('HGETALL', meta)")) {
+      if (script.includes('local expected = cjson.decode(ARGV[1])')) {
+        assert.equal(keys.length,11);
+        assert.match(script,/redis.call\('EXISTS', KEYS\[i\]\)/);
+        if(failGET){failGET=false;throw new Error('simulated network failure');}
+        if(beforeCAS){const fn=beforeCAS;beforeCAS=null;fn(key);}
+        const expected=JSON.parse(argv[0]),hash=hashes.get(key);
+        let count=0,match=hash?.get('initialized')==='1';
+        for(let i=1;i<keys.length;i++) {
+          const raw=get(keys[i]);
+          if(raw!==null){
+            const metadata=hash?.get(String(i));
+            if(!metadata || JSON.parse(metadata).token!==expected[String(i)])match=false;
+            count++;
+          }else if(Object.hasOwn(expected,String(i)))match=false;
+        }
+        if(!match)result=-1;
+        else {
+          for(let i=1;i<keys.length;i++){db.delete(keys[i]);expiry.delete(keys[i]);hash.delete(String(i));}
+          result=count;
+        }
+      } else if (script.includes("redis.call('HGETALL', meta)")) {
         assert.equal(keys.length,11);
         if(failGET){failGET=false;throw new Error('simulated network failure');}
         const [nowRaw,ttlRaw,mode]=argv,now=Number(nowRaw),ttl=Number(ttlRaw);
@@ -267,6 +287,51 @@ test('legacy screenshots acquire remaining lifetime on first slot access; expire
   const read=await call('GET',{cookie,kind,slot,index:1});
   assert.equal(read.data.image.data,data);assert.equal(read.data.image.syncToken,list.data.entries[0].token);
   assert.equal(expiry.get(imageKey(slot,1)),recent+ttl);
+});
+test('bulk clear is authenticated, atomic, conflict-safe and isolated to the selected image slot',async()=>{
+  db.delete(limiter);
+  const kind='image',slot=3,other=4;
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const {cookie}=await login();
+  for(const n of [slot,other]) {
+    hashes.delete(metaKey(n));
+    for(let i=1;i<=10;i++){db.delete(imageKey(n,i));expiry.delete(imageKey(n,i));}
+  }
+  const add=(index,n=slot)=>call('PUT',{cookie,kind,slot:n,index,body:{revision:'empty',name:'sample.png',data}});
+  const list=async(n=slot)=>(await call('GET',{cookie,kind,slot:n,index:'list'})).data.entries;
+  const clear=(entries,overrides={})=>call('DELETE',{cookie,kind,slot,index:'all',body:{entries},...overrides});
+  const beforeText=(await call('GET',{cookie,slot})).data;
+  assert.equal((await call('PUT',{cookie,slot,body:{title:'Keep',code:'permanent text',revision:beforeText.revision}})).status,200);
+  const originalText=(await call('GET',{cookie,slot})).data;
+  assert.equal((await add(1,other)).status,200);
+  assert.equal((await add(1)).status,200);assert.equal((await add(3)).status,200);
+  const first=await list();
+  assert.equal((await clear(first,{cookie:''})).status,401);
+  assert.equal((await clear(first,{header:false})).status,403);
+  assert.equal((await clear([])).status,400);
+  assert.equal((await clear([first[0],first[0]])).status,400);
+  assert.equal((await clear([{index:11,token:first[0].token}])).status,400);
+  assert.equal((await call('GET',{cookie,kind,slot,index:'all'})).status,405);
+  assert.equal((await add(2)).status,200);
+  assert.equal((await clear(first)).status,409);
+  assert.deepEqual((await list()).map(e=>e.index),[1,2,3]);
+  const updated=await list();
+  const old=(await call('GET',{cookie,kind,slot,index:3})).data;
+  const replaced=await call('PUT',{cookie,kind,slot,index:3,body:{name:'new.png',data,revision:old.revision}});
+  assert.equal(replaced.status,200);
+  assert.equal((await clear(updated)).status,409);
+  for(let i=4;i<=10;i++)assert.equal((await add(i)).status,200);
+  const full=await list();assert.equal(full.length,10);
+  failGET=true;assert.equal((await clear(full)).status,502);assert.equal((await list()).length,10);
+  const reads=imageBodyReads;
+  const result=await clear(full);assert.equal(result.status,200);assert.deepEqual(result.data,{slot,deleted:true,count:10});
+  assert.deepEqual(await list(),[]);assert.equal(imageBodyReads,reads);
+  for(let i=1;i<=10;i++){assert.equal(get(imageKey(slot,i)),null);assert.equal(expiry.has(imageKey(slot,i)),false);}
+  assert.deepEqual((await call('GET',{cookie,slot})).data,originalText);
+  assert.equal((await list(other)).length,1);
+  assert.equal((await add(1)).status,200);
+  assert.equal((await clear(full)).status,409);
+  assert.equal((await list()).length,1);
 });
 test('session changes when password changes; login attempts capped',async()=>{
   const cookie=(await login()).cookie;

@@ -22,6 +22,8 @@ function paint(){
   $('choose').disabled=busy||!unlocked||!ready||saved.size+pending.length>=MAX;
   $('upload').disabled=busy||!unlocked||!ready||!pending.length;
   $('reload').disabled=busy||!unlocked;$('discard').disabled=busy||!pending.length;
+  $('deleteAll').disabled=busy||!unlocked||!ready||!saved.size;
+  $('deleteAll').textContent=`Delete all screenshots${saved.size?' ('+saved.size+')':''}`;
   $('lock').disabled=busy||!unlocked;$('unlock').disabled=busy;$('password').disabled=busy;
   if(!unlocked)closeViewer();
 }
@@ -43,9 +45,9 @@ function tile(image,index,isPending){
   const heading=document.createElement('h3');heading.textContent=title;
   const meta=document.createElement('p');meta.textContent=image.name+' · '+Math.ceil(image.bytes/1000)+' KB'+(isPending?' · Not uploaded':image.expiresAt?' · Expires '+new Date(image.expiresAt).toLocaleString():'');
   const button=(label,fn,cls='')=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.className=cls;b.disabled=busy;b.onclick=fn;return b;};
-  const copy=button(isPending?'Copy pending '+(index+1):'Copy screenshot '+index,()=>copyImage(image,title),'primary copy');
+  const copy=button(isPending?'Copy pending '+(index+1):'Copy screenshot '+index,()=>copyImage(image,title),'action-copy copy');
   const actions=document.createElement('div');actions.className='actions';
-  actions.append(button('Open',()=>openImage(image,title)),button('Share',()=>shareImage(image,title)),button('Download',()=>download(image)),button(isPending?'Discard':'Delete',()=>isPending?discardOne(image):remove(index,image),'danger'));
+  actions.append(button('Open',()=>openImage(image,title),'action-open'),button('Share',()=>shareImage(image,title),'action-share'),button('Download',()=>download(image),'action-download'),button(isPending?'Discard':'Delete',()=>isPending?discardOne(image):remove(index,image),isPending?'action-discard':'action-delete'));
   el.append(img,heading,meta,copy,actions);$('gallery').append(el);
 }
 async function request(method,body=null,target=slot,index=1){
@@ -151,6 +153,22 @@ async function remove(index,image){
   if(busy||!unlocked||!ready||!confirm('Permanently delete Screenshot '+index+'?'))return;
   working(true);try{const d=await request('DELETE',{revision:image.revision},slot,index);if(d.slot!==slot||d.index!==index||d.deleted!==true||d.revision!=='empty')throw Error('Delete outcome unknown. Reload first.');saved.delete(index);closeViewer();status('Screenshot '+index+' deleted.','good');}catch(e){ready=false;fail(e);}finally{working(false);}
 }
+async function removeAll(){
+  if(busy||!unlocked||!ready)return;
+  pruneExpired();
+  if(!saved.size)return;
+  const target=slot, entries=[...saved].map(([index,image])=>({index,token:image.syncToken}));
+  const count=entries.length;
+  if(!confirm(`Permanently delete all ${count} saved screenshot(s) in Slot ${target}? Other slots, code/text and pending uploads will be kept.`))return;
+  working(true);status(`Deleting ${count} screenshot(s) from Slot ${target}…`);
+  try{
+    const d=await request('DELETE',{entries},target,'all');
+    if(d.slot!==target||d.deleted!==true||d.count!==count)throw Error('Bulk deletion outcome unknown. Load latest before retrying.');
+    saved.clear();closeViewer();lastCheck=0;
+    status(`Slot ${target}: deleted ${count} screenshot(s).`,'good');
+  }catch(e){ready=false;fail(e);if(e.status!==401)status(e.message+' Load latest before retrying.','bad');}
+  finally{working(false);}
+}
 function imageFile(image) {
   const [head,encoded]=image.data.split(',');
   const type=head.slice(5,-7), raw=atob(encoded), bytes=new Uint8Array(raw.length);
@@ -189,7 +207,7 @@ function download(image){if(!usable(image))return;try{const url=URL.createObject
 async function lock(){if(busy||!unlocked||(pending.length&&!confirm('Lock and discard pending screenshots?')))return;unlocked=false;ready=false;saved.clear();pending=[];closeViewer();$('password').value='';sessionStorage.setItem(lockKey,'1');working(true);try{await request('POST',{action:'logout'});status('Vault locked.');}catch{status('Local images cleared; server logout could not be confirmed.','bad');}finally{working(false);}}
 $('login').onsubmit=e=>{e.preventDefault();login($('password').value);};
 for(const b of document.querySelectorAll('[data-slot]'))b.onclick=()=>{if(Number(b.dataset.slot)!==slot||!ready)load(Number(b.dataset.slot));};
-$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('reload').onclick=()=>load();$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
+$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('reload').onclick=()=>load();$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
 $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{if(!$('viewer').open){$('viewerImage').removeAttribute('src');viewerImage=null;}});
 $('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title);};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title);};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image);};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});

@@ -86,6 +86,31 @@ else
   redis.call('HSET', KEYS[2], ARGV[5], ARGV[7])
 end
 return 1`;
+// Delete an entire screenshot slot atomically, only if its visible contents match.
+// Compare metadata tokens without loading any image bodies into the API response.
+const IMAGE_CLEAR_SCRIPT = `
+local meta = KEYS[1]
+if redis.call('HGET', meta, 'initialized') ~= '1' then return -1 end
+local expected = cjson.decode(ARGV[1])
+local count = 0
+for i = 2, #KEYS do
+  local idx = tostring(i-1)
+  local exists = redis.call('EXISTS', KEYS[i]) == 1
+  if exists then
+    local raw = redis.call('HGET', meta, idx)
+    if not raw then return -1 end
+    local ok, entry = pcall(cjson.decode, raw)
+    if not ok or type(entry) ~= 'table' or type(entry.token) ~= 'string' or expected[idx] ~= entry.token then return -1 end
+    count = count + 1
+  elseif expected[idx] ~= nil then
+    return -1
+  end
+end
+for i = 2, #KEYS do
+  redis.call('DEL', KEYS[i])
+  redis.call('HDEL', meta, tostring(i-1))
+end
+return count`;
 const LOGIN_SCRIPT = `
 local count = tonumber(redis.call('GET', KEYS[1]) or '0')
 if count >= tonumber(ARGV[1]) then return 0 end
@@ -177,6 +202,19 @@ async function imageRead(slot, index) {
   return redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)]);
 }
 async function imageSlot(req, res, slot, body) {
+  if (req.query?.index === 'all') {
+    if (req.method !== 'DELETE') return reply(res,405,{error:'Bulk clear only supports DELETE.'});
+    const entries = body?.entries;
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_IMAGES || entries.some(e=>!Number.isInteger(e?.index) || e.index<1 || e.index>MAX_IMAGES || typeof e.token!=='string' || !/^[a-f0-9-]{36,64}$/.test(e.token)) || new Set(entries.map(e=>e.index)).size!==entries.length) {
+      return reply(res,400,{error:'Load the slot before deleting all screenshots.'});
+    }
+    const expected=Object.fromEntries(entries.map(e=>[String(e.index),e.token]));
+    const keys=[imageMetaKey(slot),...Array.from({length:MAX_IMAGES},(_,i)=>imageKey(slot,i+1))];
+    const count=await redisCommand(['EVAL',IMAGE_CLEAR_SCRIPT,String(keys.length),...keys,JSON.stringify(expected)]);
+    if (count === -1) return reply(res,409,{error:'This slot changed on another device or an image expired. Load latest and confirm again.'});
+    if (count !== entries.length) throw Error('Unexpected bulk delete result');
+    return reply(res,200,{slot,deleted:true,count});
+  }
   if (req.query?.index === 'list') {
     if (req.method !== 'GET') return reply(res,405,{error:'List is read-only.'});
     const fields = await imageRead(slot,'list');
