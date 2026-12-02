@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Personal coding workspace, ABAP chat and cross-device Vault",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "test": "node --test tests/vault.test.js tests/local-features.test.mjs",
-    "check": "node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --check chat-store.js && node --check code-viewer.js && node --check screenshot-vault.js && node --check pwa.js && node --check sw.js && npm test"
+    "test": "node --test tests/vault.test.js tests/local-features.test.mjs tests/workspace-navigation.test.mjs tests/chat.test.mjs",
+    "check": "node --check api/auth.js && node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --check chat-store.js && node --check code-viewer.js && node --check screenshot-vault.js && node --check pwa.js && node --check sw.js && node --check workspace-nav.js && npm test"
   }
 }

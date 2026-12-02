@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./copilot.css" />
   <link rel="stylesheet" href="./orbit-v2.css" />
+  <link rel="stylesheet" href="./workspace-nav.css">
 </head>
 <body data-locked>
   <div class="shell" id="workspaceShell" inert hidden>
@@ -75,13 +76,13 @@
           <p>Orbit is an ongoing personal development project. The public experience is not available yet.</p>
         </div>
     <form class="auth-panel" id="authForm">
-      <h2 id="loginTitle">Contact Us</h2>
-      <p>Share your communication information to be notifed first about the updates! <source></p>
-      <label for="passwordInput">Get notifed</label>
-      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your Email address" required maxlength="1024" />
+      <h2 id="loginTitle">Member access</h2>
+      <p>Enter your workspace password if you have been granted access.</p>
+      <label for="passwordInput">Workspace password</label>
+      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required maxlength="1024" />
       <p class="auth-error" id="authError" role="alert" hidden></p>
-      <button class="auth-submit" type="submit">Submit</button>
-      <small>Your email address is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
+      <button class="auth-submit" type="submit">Sign in</button>
+      <small>Your workspace password is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
     </form>
       </div>
       <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
@@ -91,5 +92,6 @@
   <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="./app.js"></script>
   <script src="./pwa.js" defer></script>
+  <script src="./workspace-nav.js" defer></script>
 </body>
 </html>

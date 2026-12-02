@@ -9,6 +9,7 @@ A personal Gemini-powered coding assistant with a cross-device Code and Screensh
 - Five independent permanent Code Vault slots and five Screenshot Vault slots (10 screenshots each, maximum 2.5 MB per image, 24-hour expiry).
 - On-demand refresh, slot counters, original image copy/share/download and bulk deletion with conflict protection.
 - Authenticated health and usage dashboard. Record sizes are serialized payload bytes, not entire account billing. Gemini configuration is not a live Gemini test.
+- Root workspace navigation: Copilot, Code Vault, Screenshots and Health & usage switch within the main page. Existing direct Vault routes remain available and retain their own authentication.
 - Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
 
 ## Upgrade from 1.6.0
@@ -38,7 +39,7 @@ The first chat load migrates valid existing localStorage history transactionally
 
 ## Checks
 
-Run `npm run check` from the repository root (Node 20+). It runs syntax checks and the 17 current Vault and local feature tests. `tests/fallback.test.mjs` is a pre-existing test suite for a model fallback backend that is not implemented in the current `api/chat.js`; it is deliberately excluded from this release's checks, not reported as passing.
+Run `npm run check` from the repository root (Node 20+). It runs syntax checks and the current Vault, local feature, navigation and chat API tests. The obsolete fallback suite has been replaced with tests for the actual explicit-model API, including no automatic retries on quota or authentication failures. See `WORKSPACE_NAVIGATION.md`.
 
 ## Security notes
 

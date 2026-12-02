@@ -1,6 +1,31 @@
 {
-  "id": "/", "name": "Orbit Workspace", "short_name": "Orbit", "description": "Personal coding assistant and cross-device Vault",
-  "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#202020", "theme_color": "#202020",
-  "icons": [{"src":"/icons/orbit-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/icons/orbit-512.png","sizes":"512x512","type":"image/png","purpose":"any"},{"src":"/icons/orbit-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"}],
-  "shortcuts": [{"name":"Code Vault","url":"/vault.html"},{"name":"Screenshot Vault","url":"/screenshots.html"},{"name":"Health and usage","url":"/screenshots.html#usage"}]
+  "id": "/",
+  "name": "Orbit Workspace",
+  "short_name": "Orbit",
+  "description": "Personal coding assistant and cross-device Vault",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#202020",
+  "theme_color": "#202020",
+  "icons": [
+    {
+      "src": "/icons/orbit-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/orbit-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/orbit-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
 }
