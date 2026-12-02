@@ -19,7 +19,7 @@ class Element {
 function setup(){
   const body=new Element('body'),shell=new Element('div');body.append(shell);body.setAttribute('data-locked','');shell.hidden=true;shell.inert=true;
   const root='https://example.test/';let observer;
-  const document={body,title:'Orbit | Project in development',baseURI:root,getElementById:id=>id==='workspaceShell'?shell:body.children.find(x=>x.id===id),createElement:tag=>new Element(tag),listeners:{},addEventListener(k,v){this.listeners[k]=v;}};
+  const document={body,title:'Orbit',baseURI:root,getElementById:id=>id==='workspaceShell'?shell:body.children.find(x=>x.id===id),createElement:tag=>new Element(tag),listeners:{},addEventListener(k,v){this.listeners[k]=v;}};
   const window={listeners:{},addEventListener(k,v){this.listeners[k]=v;}};window.top=window;
   const location=new URL(root);vm.runInNewContext(source,{window,document,location,URL,Event,MutationObserver:class{constructor(cb){observer=cb;}observe(){}}});
   const panel=document.getElementById('orbitViewPanel');
