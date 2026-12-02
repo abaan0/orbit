@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#202020" />
-  <meta name="description" content="Independent Copilot-style coding chat powered by Gemini" />
-  <title>Copilot | AI Chat</title>
+  <meta name="description" content="Orbit is a project in development. Authorized members can sign in." />
+  <title>Orbit | Project in development</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icons/orbit-192.png">
@@ -14,8 +14,8 @@
   <link rel="stylesheet" href="./copilot.css" />
   <link rel="stylesheet" href="./orbit-v2.css" />
 </head>
-<body>
-  <div class="shell">
+<body data-locked>
+  <div class="shell" id="workspaceShell" inert hidden>
     <aside class="sidebar" id="sidebar">
       <div class="brand"><div class="brand-mark" aria-hidden="true">✦</div><div><strong>Copilot</strong><small>Independent AI assistant</small></div></div>
       <label class="sidebar-search">
@@ -65,9 +65,29 @@
       </section>
     </main>
   </div>
-  <div id="authOverlay" class="auth-overlay" hidden>
-    <form class="auth-panel" id="authForm"><div class="auth-logo">✦</div><div class="eyebrow">PRIVATE WORKSPACE</div><h2>Welcome to Copilot</h2><p>Independent Gemini-powered chat, not affiliated with Microsoft. Enter your website password. Your API key stays on the server.</p><label for="passwordInput">WEBSITE PASSWORD</label><input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required /><p class="auth-error" id="authError" hidden></p><button class="auth-submit" type="submit">Open workspace →</button><small>Saved in this browser tab for the session only.</small></form>
-  </div>
+  <section id="authOverlay" class="auth-overlay orbit-login orbit-public" aria-labelledby="publicTitle">
+    <div class="orbit-public-layout">
+      <header class="orbit-public-header"><span class="orbit-public-brand"><span aria-hidden="true">◈</span> ORBIT</span><span class="orbit-public-status">In development</span></header>
+      <div class="orbit-public-main">
+        <div class="orbit-public-intro">
+          <p class="orbit-public-kicker">PROJECT UPDATE</p>
+          <h1 id="publicTitle">Something new<br>is in the works.</h1>
+          <p>Orbit is an ongoing personal development project. The public experience is not available yet.</p>
+        </div>
+    <form class="auth-panel" id="authForm">
+      <h2 id="loginTitle">Member access</h2>
+      <p>Enter your workspace password if you have been granted access.</p>
+      <label for="passwordInput">WORKSPACE PASSWORD</label>
+      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required maxlength="1024" />
+      <p class="auth-error" id="authError" role="alert" hidden></p>
+      <button class="auth-submit" type="submit">Sign in</button>
+      <small>Your password is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
+    </form>
+      </div>
+      <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
+    <noscript>JavaScript is required to sign in.</noscript>
+    </div>
+  </section>
   <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="./app.js"></script>
   <script src="./pwa.js" defer></script>

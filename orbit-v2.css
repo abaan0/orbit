@@ -1,1 +1,26 @@
 .orbit-code-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.orbit-code-actions{display:flex;gap:6px;flex-wrap:wrap}.orbit-code-actions button{white-space:nowrap}.orbit-code-lines{overflow:auto;max-height:72vh;padding:0!important;tab-size:4}.orbit-code-lines>code{display:block;min-width:max-content;padding:10px 12px;white-space:pre}.orbit-code-line{display:flex;min-height:1.45em;line-height:1.45}.orbit-line-number{user-select:none;-webkit-user-select:none;color:#858b98;flex:0 0 4.3em;text-align:right;padding-right:1em;border-right:1px solid #444;margin-right:1em}.orbit-line-content{white-space:pre}.orbit-token-keyword{color:#91baff;font-weight:600}.orbit-token-string{color:#a8dbad}.orbit-token-number{color:#efc48b}.orbit-token-comment{color:#98a2b0;font-style:italic}.orbit-code-collapsed{max-height:340px}.orbit-quick-links{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.orbit-quick-links a{color:inherit;font-size:12px;text-decoration:none;padding:8px 10px;border:1px solid #555;border-radius:7px}.orbit-local-info{font-size:11px;color:inherit;opacity:.7;margin:8px 0}.orbit-install{display:block;width:100%;margin:8px 0;font:inherit;padding:9px 10px;color:inherit;background:transparent;border:1px solid #555;border-radius:7px;cursor:pointer;text-align:left}.orbit-install[hidden]{display:none!important}@media(max-width:640px){.orbit-code-actions{flex-wrap:wrap}.orbit-code-header{align-items:flex-start}.orbit-line-number{flex-basis:3.5em}.orbit-code-actions button{font-size:12px;padding:7px}}
+
+/* A real sign-in screen, not a public preview of private chats. */
+body[data-locked] #workspaceShell,#workspaceShell[hidden],#authOverlay[hidden]{display:none!important}
+body[data-locked]{background:#151922;min-height:100dvh}
+#authOverlay.orbit-login:not([hidden]){display:grid;position:fixed;inset:0;place-items:center;overflow:auto;padding:24px 16px;background:radial-gradient(ellipse at top,#252f43 0,#151922 62%);backdrop-filter:none;z-index:1000}
+.orbit-login .auth-panel{box-sizing:border-box;width:min(100%,420px);max-width:420px;margin:auto;padding:32px;border:1px solid #3d4759;border-radius:20px;background:#1e2532;color:#eff3fa;box-shadow:0 18px 64px #0005}
+.orbit-login .auth-panel h2{font-size:clamp(24px,6vw,30px);line-height:1.15;letter-spacing:-.6px;margin:12px 0}
+.orbit-login .auth-panel p,.orbit-login .auth-panel small{color:#b8c3d4;line-height:1.6}
+.orbit-login .auth-panel input{box-sizing:border-box;width:100%;font-size:16px}
+.orbit-login .auth-submit{width:100%;min-height:48px}
+.orbit-login .auth-panel .auth-error{color:#ffb5b5}
+@media(max-width:420px){.orbit-login .auth-panel{padding:24px}}
+
+/* Public project information and explicitly labeled member access. */
+#authOverlay.orbit-public:not([hidden]){background:#f6f7f9;color:#182333;padding:28px clamp(18px,5vw,72px);align-items:start;color-scheme:light}
+.orbit-public-layout{width:min(1100px,100%);min-height:calc(100dvh - 56px);display:flex;flex-direction:column;margin:0 auto;font-family:system-ui,-apple-system,sans-serif}
+.orbit-public-header,.orbit-public-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12px;color:#687386;padding:12px 0}
+.orbit-public-brand{font-weight:750;letter-spacing:.2em;font-size:16px;color:#243348}.orbit-public-brand span{color:#476daa;font-size:24px;vertical-align:middle}
+.orbit-public-status{border:1px solid #d6dde6;border-radius:20px;padding:7px 12px}
+.orbit-public-main{flex:1;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);gap:clamp(24px,6vw,84px);align-items:center;padding:48px 0}
+.orbit-public-intro h1{font-size:clamp(40px,6.5vw,76px);line-height:1.04;letter-spacing:-.055em;margin:16px 0 22px;color:#182333;font-weight:700}
+.orbit-public-intro p{font-size:16px;line-height:1.7;color:#566476;max-width:440px}.orbit-public-intro .orbit-public-kicker{font-size:11px;letter-spacing:.18em;font-weight:700;color:#476daa}
+.orbit-public .auth-panel{background:#fff;border:1px solid #dce2eb;color:#182333;box-shadow:0 12px 36px #1d30430b;border-radius:16px;max-width:420px}
+.orbit-public .auth-panel h2{color:#182333;margin-top:0;font-size:25px}.orbit-public .auth-panel p,.orbit-public .auth-panel small{color:#59677a}.orbit-public .auth-panel label{color:#435267}.orbit-public .auth-panel input{background:#f7f8fa;color:#182333;border:1px solid #c5cfdb}.orbit-public .auth-panel input::placeholder{color:#64748b}.orbit-public .auth-submit{background:#254b82;color:#fff;border:0}.orbit-public .auth-panel .auth-error{color:#b42318}.orbit-public-footer{border-top:1px solid #dce2eb}
+@media(max-width:700px){.orbit-public-main{grid-template-columns:1fr;gap:20px;padding:30px 0}.orbit-public .auth-panel{margin:0;max-width:none}.orbit-public-intro h1{font-size:clamp(36px,10vw,52px)}.orbit-public-footer{margin-top:12px}.orbit-public-intro p{font-size:15px}}

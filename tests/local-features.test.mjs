@@ -22,3 +22,23 @@ test('chat request no longer serializes unused history and manifest supports sta
   assert.doesNotMatch(read('app.js'),/getRecentHistory\(|history:\s*getRecentHistory/);assert.match(read('app.js'),/previousInteractionId:t.interactionId/);
   const manifest=JSON.parse(read('manifest.webmanifest'));assert.equal(manifest.display,'standalone');assert.equal(manifest.start_url,'/');for(const i of manifest.icons)assert.ok(readFileSync(new URL('..'+i.src,import.meta.url)).length>0);
 });
+
+test('workspace is hidden by default and history loads only after verified login',()=>{
+  const html=read('index.html'), js=read('app.js'),css=read('orbit-v2.css');
+  assert.match(html,/<body data-locked>/);assert.match(html,/id="workspaceShell" inert hidden/);
+  assert.match(html,/type="password" autocomplete="current-password"/);
+  assert.match(css,/body\[data-locked\] #workspaceShell/);
+  assert.match(js,/await verifyPassword\(val\);unlockWorkspace\(val\)/);
+  assert.match(js,/await verifyPassword\(password\);unlockWorkspace\(password\)/);
+  assert.match(js,/if\(!r.ok\|\|d.success!==true\)throw/);
+  assert.match(js,/if\(!workspaceInitialized\)\{workspaceInitialized=true;initialize\(\);\}/);
+  assert.doesNotMatch(js,/setBusy\(false\);initialize\(\);resize\(\)/);
+});
+
+test('public landing has explicit member access and retains verified workspace unlock',()=>{
+  const html=read('index.html');
+  assert.match(html,/id="publicTitle">Something new/);
+  assert.match(html,/id="loginTitle">Member access/);
+  assert.match(html,/id="passwordInput" type="password"/);
+  assert.match(read('app.js'),/await verifyPassword\(val\);unlockWorkspace\(val\)/);
+});

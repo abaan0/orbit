@@ -3,7 +3,9 @@ import {createCodeBlock} from './code-viewer.js';
 const $ = id => document.getElementById(id);
 const $list=$('threadList'),$messages=$('messages'),$empty=$('emptyState'),$input=$('promptInput'),$send=$('sendBtn'),$toast=$('toast'),$overlay=$('authOverlay'),$error=$('errorBox');
 const PASSWORD_STORE='orbit-code-password-v1';
-let password=sessionStorage.getItem(PASSWORD_STORE)||'',threads=[],activeId=null,busy=false,initializing=true,toastTimer,store=null,renderedId=null,renderedMessages=[];
+function readPassword(){try{return sessionStorage.getItem(PASSWORD_STORE)||'';}catch{return '';}}
+function rememberPassword(value){try{if(value)sessionStorage.setItem(PASSWORD_STORE,value);else sessionStorage.removeItem(PASSWORD_STORE);}catch{}}
+let password=readPassword(),threads=[],activeId=null,busy=false,initializing=true,toastTimer,store=null,renderedId=null,renderedMessages=[];
 const active=()=>threads.find(t=>t.id===activeId)||null;
 const id=()=>globalThis.crypto?.randomUUID?.()||`chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 function toast(msg){clearTimeout(toastTimer);$toast.textContent=msg;$toast.hidden=false;toastTimer=setTimeout(()=>{$toast.hidden=true;},2800);}
@@ -81,13 +83,38 @@ async function sendMessage(message=$input.value){
     if(typeof data.reply!=='string'||!data.reply.trim())throw Error('No text was returned. Please retry.');
     t.interactionId=data.interactionId||null;t.keySlot=data.keySlot||'primary';t.messages.push({role:'assistant',content:data.reply,model:data.model,fallbackUsed:Boolean(data.fallbackUsed)});
     if(data.fallbackUsed)toast(`Automatic fallback: ${data.model}`);if(data.incomplete||data.status==='incomplete')setError('This answer may be incomplete. Ask the model to continue before using the code.');if(data.contextDropped)setError('Some older chat context could not be sent. Reattach important source files if needed.');persist('save',t);
-  }catch(err){if(err.websiteAuth){password='';sessionStorage.removeItem(PASSWORD_STORE);showAuth('Website password rejected.');}if(t.messages.at(-1)===userMessage)t.messages.pop();$input.value=prompt;resize();setError(err.message||'Request failed. Check your internet connection.');persist('save',t);}
+  }catch(err){if(err.websiteAuth){password='';rememberPassword('');showAuth('Website password rejected.');}if(t.messages.at(-1)===userMessage)t.messages.pop();$input.value=prompt;resize();setError(err.message||'Request failed. Check your internet connection.');persist('save',t);}
   finally{typing.remove();setBusy(false);render();$('chatScroll').scrollTop=$('chatScroll').scrollHeight;}
 }
 function resize(){$input.style.height='auto';$input.style.height=Math.min($input.scrollHeight,180)+'px';}
-function showAuth(error=''){$overlay.hidden=false;$('authError').hidden=!error;$('authError').textContent=error;$('passwordInput').focus();}
+let workspaceInitialized=false;
+function showAuth(error=''){
+  document.body.setAttribute('data-locked','');
+  $('workspaceShell').hidden=true;$('workspaceShell').inert=true;
+  $overlay.hidden=false;$('authError').hidden=!error;$('authError').textContent=error;
+  $('passwordInput').focus();
+}
+async function verifyPassword(value){
+  const r=await fetch('/api/auth',{headers:{'x-app-password':value},credentials:'same-origin',cache:'no-store'});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||d.success!==true)throw new Error(d.error||'Unable to verify workspace password.');
+}
+function unlockWorkspace(value){
+  password=value;rememberPassword(value);$('passwordInput').value='';
+  $overlay.hidden=true;$('workspaceShell').hidden=false;$('workspaceShell').inert=false;
+  document.body.removeAttribute('data-locked');
+  if(!workspaceInitialized){workspaceInitialized=true;initialize();}
+  checkHealth();$input.focus();
+}
 async function checkHealth(){const el=$('statusBadge');try{const r=await fetch('/api/health',{cache:'no-store'});const data=await r.json();el.textContent=data.server==='ready'?'':'Setup required';el.className='status '+(data.server==='ready'?'ok':'bad');const dot=document.createElement('i');el.prepend(dot);}catch{el.textContent='Server unavailable';el.className='status bad';const dot=document.createElement('i');el.prepend(dot);}}
-$('authForm').addEventListener('submit',async event=>{event.preventDefault();const val=$('passwordInput').value,btn=$('authForm').querySelector('button[type=submit]');btn.disabled=true;btn.textContent='Checking…';try{const r=await fetch('/api/auth',{headers:{'x-app-password':val},cache:'no-store'});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);password=val;sessionStorage.setItem(PASSWORD_STORE,password);$('passwordInput').value='';$overlay.hidden=true;setError('');$input.focus();}catch(err){$('authError').hidden=false;$('authError').textContent=err.message;}finally{btn.disabled=false;btn.textContent='Open workspace →';}});
+$('authForm').addEventListener('submit',async event=>{
+  event.preventDefault();const val=$('passwordInput').value,btn=$('authForm').querySelector('button[type=submit]');
+  if(btn.disabled)return;
+  btn.disabled=true;btn.textContent='Checking…';
+  try{await verifyPassword(val);unlockWorkspace(val);}
+  catch(err){password='';rememberPassword('');showAuth(err.message);}
+  finally{btn.disabled=false;btn.textContent='Sign in';}
+});
 $('sendBtn').addEventListener('click',()=>sendMessage());$input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});$input.addEventListener('input',resize);$('searchChats').addEventListener('input',renderThreads);
 $('attachBtn').addEventListener('click',()=>$('fileInput').click());$('fileInput').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(file.size>400000){setError('This text file is too large for one prompt.');return;}try{const source=await file.text(),kind=/\.abap$/i.test(file.name)?'abap':'text';const addition=`File: ${file.name}\n\n\`\`\`${kind}\n${source}\n\`\`\``;const full=[$input.value.trim(),addition].filter(Boolean).join('\n\n');if(full.length>500000){setError('Message is too long (maximum 500,000 characters).');return;}$input.value=full;setError('');resize();$input.focus();}catch{setError('Could not read this text file.');}});
 $('newChatBtn').addEventListener('click',createThread);$('clearBtn').addEventListener('click',()=>{if(busy||initializing)return;const t=active();if(!t||!confirm('Clear all messages in this conversation?'))return;t.messages=[];t.interactionId=null;t.keySlot='primary';t.title='New conversation';persist('save',t);render();});
@@ -111,4 +138,13 @@ async function initialize(){
 let storageUnavailable=false;
 // If IndexedDB is blocked or fails, retain the old storage rather than overwriting it.
 // In-memory changes remain usable; user can copy them before reloading.
-setBusy(false);initialize();resize();checkHealth();if(!password)showAuth();
+async function startWorkspace(){
+  setBusy(false);
+  if(!password){showAuth();return;}
+  const btn=$('authForm').querySelector('button[type=submit]');
+  btn.disabled=true;btn.textContent='Checking…';
+  try{await verifyPassword(password);unlockWorkspace(password);}
+  catch(err){password='';rememberPassword('');showAuth(err.message);}
+  finally{btn.disabled=false;btn.textContent='Sign in';}
+}
+startWorkspace();
