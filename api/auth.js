@@ -10,6 +10,6 @@ export default function handler(req, res) {
   if (typeof password !== 'string') return res.status(401).json({ error: 'Enter the website password.' });
   const provided = createHash('sha256').update(password).digest();
   const expected = createHash('sha256').update(process.env.APP_PASSWORD).digest();
-  if (!timingSafeEqual(provided, expected)) return res.status(401).json({ error: 'Incorrect website password.' });
+  if (!timingSafeEqual(provided, expected)) return res.status(401).json({ error: 'We will notify you if something comes up' });
   return res.status(200).json({ success: true });
 }

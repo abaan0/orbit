@@ -27,7 +27,7 @@ export default async function handler(req, res) {
 
   const password = req.headers['x-app-password'];
   if (typeof password !== 'string' || !sameSecret(password, process.env.APP_PASSWORD)) {
-    return write(res, 401, { error: 'Incorrect website password.' });
+    return write(res, 401, { error: 'We will notify you if something comes up.' });
   }
 
   const { prompt, model, previousInteractionId } = req.body || {};

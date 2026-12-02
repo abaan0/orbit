@@ -79,7 +79,7 @@ async function sendMessage(message=$input.value){
   try{
     // The existing backend uses previousInteractionId. It never reads full history or previousKeySlot.
     const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','x-app-password':password},body:JSON.stringify({prompt,model:t.model,previousInteractionId:t.interactionId||null})});
-    const data=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error([data.error,data.detail].filter(Boolean).join(' ')||`HTTP ${r.status}`),{status:r.status,websiteAuth:r.status===401&&data.error==='Incorrect website password.'});
+    const data=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error([data.error,data.detail].filter(Boolean).join(' ')||`HTTP ${r.status}`),{status:r.status,websiteAuth:r.status===401&&data.error==='We will notify you if something comes up.'});
     if(typeof data.reply!=='string'||!data.reply.trim())throw Error('No text was returned. Please retry.');
     t.interactionId=data.interactionId||null;t.keySlot=data.keySlot||'primary';t.messages.push({role:'assistant',content:data.reply,model:data.model,fallbackUsed:Boolean(data.fallbackUsed)});
     if(data.fallbackUsed)toast(`Automatic fallback: ${data.model}`);if(data.incomplete||data.status==='incomplete')setError('This answer may be incomplete. Ask the model to continue before using the code.');if(data.contextDropped)setError('Some older chat context could not be sent. Reattach important source files if needed.');persist('save',t);
