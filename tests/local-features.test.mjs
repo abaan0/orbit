@@ -28,9 +28,9 @@ test('workspace is hidden by default and history loads only after verified login
   assert.match(html,/<body data-locked>/);assert.match(html,/id="workspaceShell" inert hidden/);
   assert.match(html,/type="password" autocomplete="current-password"/);
   assert.match(css,/body\[data-locked\] #workspaceShell/);
-  assert.match(js,/await verifyPassword\(val\);unlockWorkspace\(val\)/);
-  assert.match(js,/await verifyPassword\(password\);unlockWorkspace\(password\)/);
-  assert.match(js,/if\(!r.ok\|\|d.success!==true\)throw/);
+  assert.match(js,/await window\.OrbitSession\.login\(val\);unlockWorkspace\(session\)/);
+  assert.match(js,/await window\.OrbitSession\.check\(\);unlockWorkspace\(session\)/);
+  assert.match(read('workspace-session.js'),/if\(d.success!==true\)throw/);
   assert.match(js,/if\(!workspaceInitialized\)\{workspaceInitialized=true;initialize\(\);\}/);
   assert.doesNotMatch(js,/setBusy\(false\);initialize\(\);resize\(\)/);
 });
@@ -40,5 +40,5 @@ test('public landing has explicit member access and retains verified workspace u
   assert.match(html,/id="publicTitle">Something new/);
   assert.match(html,/id="loginTitle">Member access/);
   assert.match(html,/id="passwordInput" type="password"/);
-  assert.match(read('app.js'),/await verifyPassword\(val\);unlockWorkspace\(val\)/);
+  assert.match(read('app.js'),/await window\.OrbitSession\.login\(val\);unlockWorkspace\(session\)/);
 });

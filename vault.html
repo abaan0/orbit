@@ -102,12 +102,11 @@
       <div id="authMessage" class="status bad" role="alert"></div>
     </form>
   </div>
-  <script>
+  <script src="./workspace-session.js"></script>
+<script>
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const CHAT_PASSWORD_KEY = 'orbit-code-password-v1';
-  const OLD_VAULT_PASSWORD_KEY = 'orbit-vault-password-v1';
   const LOCK_KEY = 'orbit-vault-manually-locked-v1';
   const MAX_CHARS = 800000;
   const MAX_BYTES = 3500000;
@@ -116,10 +115,7 @@
   let lastLoad = 0;
   let slot = 1, revision = null, ready = false, dirty = false, busy = false, unlocked = false;
   let manualLock = sessionStorage.getItem(LOCK_KEY) === '1';
-  // Never persist the password in Vault storage. Existing chat credentials can bootstrap one session.
-  let bootstrapPassword = manualLock ? '' : (sessionStorage.getItem(CHAT_PASSWORD_KEY) || sessionStorage.getItem(OLD_VAULT_PASSWORD_KEY) || '');
-  sessionStorage.removeItem(OLD_VAULT_PASSWORD_KEY);
-  const validRevision = value => typeof value === 'string' && (value === 'empty' || /^[a-f0-9]{64}$/.test(value));
+  const validRevision = value => typeof value === 'string' && (value === 'empty' || /^[a-f0-9]{40}$/.test(value));
   function status(message, type = '') {
     $('status').textContent = message;
     $('status').className = 'status ' + type;
@@ -183,8 +179,7 @@
   }
   function handleError(error) {
     if (error.status === 401) {
-      bootstrapPassword = '';
-      auth('Session expired. Unlock again. Any unsaved draft is still in the editor.');
+      window.OrbitSession.localLock();
     }
     status(error.message || 'Request failed.', 'bad');
   }
@@ -271,8 +266,7 @@
     if (!provided || busy) return;
     setBusy(true); $('authMessage').textContent = '';
     try {
-      const result = await request('POST', {action:'login', password:provided});
-      if (result.authenticated !== true) throw new Error('Unexpected authentication response.');
+      await window.OrbitSession.login(provided);
       sessionStorage.removeItem(LOCK_KEY); manualLock = false; unlocked = true;
       $('authLayer').hidden = true; $('passwordInput').value = '';
       // Preserve dirty text when re-authenticating after a session expiry.
@@ -281,34 +275,23 @@
         catch (error) { handleError(error); }
       } else { status('Session restored. Your unsaved draft is still here.', 'good'); }
     } catch (error) { auth(error.message); }
-    finally { bootstrapPassword = ''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
+    finally { $('passwordInput').value=''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
   }
   async function start() {
     paintControls();
     if (manualLock) { auth(); return; }
     setBusy(true); status('Checking Vault session…');
     try {
+      await window.OrbitSession.check();
       const data = await request('GET');
       applyLoaded(data, slot); unlocked = true; $('authLayer').hidden = true;
     } catch (error) {
-      if (error.status === 401 && bootstrapPassword) {
-        const provided = bootstrapPassword; bootstrapPassword = ''; setBusy(false); await login(provided); return;
-      }
       auth(error.status === 401 ? '' : error.message);
-    } finally { bootstrapPassword = ''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
+    } finally { $('passwordInput').value=''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
   }
-  async function lock() {
-    if (busy || !unlocked) return;
-    if (dirty && !confirm('Lock Vault and discard unsaved edits?')) return;
-    // Clear the actual editor, not merely place a modal on top of it.
-    clearEditor(); bootstrapPassword = ''; manualLock = true;
-    sessionStorage.setItem(LOCK_KEY, '1');
-    $('passwordInput').value = '';
-    auth(); setBusy(true);
-    try { await request('POST', {action:'logout'}); $('authMessage').textContent = ''; }
-    catch { $('authMessage').textContent = 'Editor cleared, but the server session could not be closed. Reconnect and unlock/lock again.'; }
-    finally { setBusy(false); $('passwordInput').focus(); }
-  }
+  function lock(){return window.OrbitSession.lock();}
+  window.OrbitHasPending=()=>dirty||busy;
+  window.OrbitClearLocal=()=>{clearEditor();unlocked=false;ready=false;};
   $('authForm').addEventListener('submit', e => {e.preventDefault(); login($('passwordInput').value);});
   for (const button of slots) button.addEventListener('click', () => changeSlot(Number(button.dataset.slot)));
   $('saveBtn').addEventListener('click', save);

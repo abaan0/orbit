@@ -1,16 +1,10 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { sessionExpiration } from '../lib/session.js';
 
 // Vercel duration is configured in vercel.json for this plain Node.js API route.
 const MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 const API_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const REQUEST_TIMEOUT_MS = 240_000;
 const MAX_PROMPT_CHARS = 500_000;
-
-function sameSecret(a, b) {
-  const x = createHash('sha256').update(a).digest();
-  const y = createHash('sha256').update(b).digest();
-  return timingSafeEqual(x, y);
-}
 
 function write(res, status, body) {
   res.setHeader('Cache-Control', 'no-store');
@@ -21,14 +15,9 @@ function write(res, status, body) {
 export default async function handler(req, res) {
   const started = Date.now();
   if (req.method !== 'POST') return write(res, 405, { error: 'Only POST is supported.' });
-  if (!process.env.GEMINI_API_KEY || !process.env.APP_PASSWORD) {
-    return write(res, 503, { error: 'Server is not configured. Set GEMINI_API_KEY and APP_PASSWORD in Vercel.' });
-  }
-
-  const password = req.headers['x-app-password'];
-  if (typeof password !== 'string' || !sameSecret(password, process.env.APP_PASSWORD)) {
-    return write(res, 401, { error: 'We will notify you if something comes up.' });
-  }
+  if(req.headers['x-vault-request']!=='1')return write(res,403,{error:'Refresh Orbit.'});
+  if(!sessionExpiration(req))return write(res,401,{error:'Orbit session expired.'});
+  if(!process.env.GEMINI_API_KEY)return write(res,503,{error:'Gemini is not configured. The Vaults are still available.'});
 
   const { prompt, model, previousInteractionId } = req.body || {};
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT_CHARS) {

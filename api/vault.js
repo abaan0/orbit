@@ -1,5 +1,6 @@
 import { handleFileVault } from '../lib/file-vault.js';
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { workspacePassword, sameSecret, sessionExpiration, issueSession, clearSession } from '../lib/session.js';
 
 // V1.1: unchanged Redis slot keys, atomic compare-and-swap, short-lived vault session.
 const MAX_CHARS = 800_000;
@@ -12,23 +13,24 @@ const MAX_IMAGE_BYTES = 2_500_000;
 const MAX_IMAGES = 10;
 const IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const imageMetaKey = slot => IMAGE_PREFIX + 'meta:' + slot;
+const thumbKey = (slot,index) => IMAGE_PREFIX+'thumb:'+slot+':'+index;
 // Position 1 keeps the original V1.2/V1.3 key.
 const imageKey = (slot,index) => IMAGE_PREFIX + slot + (index === 1 ? '' : ':' + index);
-const COOKIE = '__Secure-orbit_vault';
-const SESSION_SECONDS = 8 * 60 * 60;
 const LOGIN_WINDOW = 300;
 const LOGIN_LIMIT = 15;
 const LOGIN_KEY = 'orbit:vault:login-limit:v1';
 const MISSING_REVISION = 'empty';
 
-// The server compares the exact original Redis value inside one atomic operation.
-// This works for older records too, without a migration or separate revision key.
+// Compare a compact content revision inside Redis, with no full old-record round trip.
+// Existing JSON records remain readable without migration.
 const CAS_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if ARGV[1] == 'empty' then
   if current then return 0 end
 else
-  if not current or current ~= ARGV[2] then return 0 end
+  if not current or redis.sha1hex(current) ~= ARGV[2] then return 0 end
+  local ok, draft = pcall(cjson.decode, current)
+  if not ok or type(draft) ~= 'table' or type(draft.code) ~= 'string' then return -1 end
 end
 if ARGV[3] == 'delete' then
   redis.call('DEL', KEYS[1])
@@ -44,7 +46,7 @@ local now = tonumber(ARGV[1])
 local lifetime = tonumber(ARGV[2])
 local meta = KEYS[1]
 if redis.call('HGET', meta, 'initialized') ~= '1' then
-  for i = 2, #KEYS do
+  for i = 2, 11 do
     local raw = redis.call('GET', KEYS[i])
     if raw then
       local header = raw
@@ -71,7 +73,9 @@ if redis.call('HGET', meta, 'initialized') ~= '1' then
   redis.call('HSET', meta, 'initialized', '1')
 end
 if ARGV[3] == 'list' then
-  return redis.call('HGETALL', meta)
+  local previews = {}
+  for i = 12, 21 do previews[i-11] = redis.call('GET', KEYS[i]) or false end
+  return {redis.call('HGETALL', meta), previews}
 end
 local idx = tonumber(ARGV[3])
 local raw = redis.call('GET', KEYS[idx+1])
@@ -154,12 +158,17 @@ end
 if ARGV[3] == 'delete' then
   redis.call('DEL', KEYS[1])
   redis.call('HDEL', KEYS[2], ARGV[5])
+  redis.call('DEL', KEYS[4])
 else
   local staged = redis.call('GET', KEYS[3])
   if not staged or redis.sha1hex(staged) ~= ARGV[4] then return -1 end
   redis.call('RENAME', KEYS[3], KEYS[1])
   redis.call('PEXPIREAT', KEYS[1], ARGV[6])
   redis.call('HSET', KEYS[2], ARGV[5], ARGV[7])
+  if ARGV[8] ~= '' then
+    redis.call('SET', KEYS[4], ARGV[8])
+    redis.call('PEXPIREAT', KEYS[4], ARGV[6])
+  else redis.call('DEL', KEYS[4]) end
 end
 return 1`;
 // Delete an entire screenshot slot atomically, only if its visible contents match.
@@ -169,7 +178,7 @@ local meta = KEYS[1]
 if redis.call('HGET', meta, 'initialized') ~= '1' then return -1 end
 local expected = cjson.decode(ARGV[1])
 local count = 0
-for i = 2, #KEYS do
+for i = 2, 11 do
   local idx = tostring(i-1)
   local exists = redis.call('EXISTS', KEYS[i]) == 1
   if exists then
@@ -182,9 +191,10 @@ for i = 2, #KEYS do
     return -1
   end
 end
-for i = 2, #KEYS do
+for i = 2, 11 do
   redis.call('DEL', KEYS[i])
   redis.call('HDEL', meta, tostring(i-1))
+  redis.call('DEL', KEYS[i+10])
 end
 return count`;
 const LOGIN_SCRIPT = `
@@ -201,10 +211,6 @@ function reply(res, status, body) {
   return res.status(status).json(body);
 }
 const digest = text => createHash('sha256').update(text).digest('hex');
-function sameSecret(a, b) {
-  return typeof a === 'string' && typeof b === 'string' && !!b &&
-    timingSafeEqual(Buffer.from(digest(a), 'hex'), Buffer.from(digest(b), 'hex'));
-}
 const revisionOf = raw => raw == null ? MISSING_REVISION : digest(raw);
 const validRevision = r => typeof r === 'string' && (r === MISSING_REVISION || /^[a-f0-9]{64}$/.test(r));
 function credentials() {
@@ -254,21 +260,6 @@ function unpackImage(raw) {
   if(!['image/png','image/jpeg','image/webp'].includes(header.mime)||header.bytes!==bytes.length)throw Error('Invalid binary image record');
   return {...header,data:`data:${header.mime};base64,${bytes.toString('base64')}`};
 }
-function sign(value, password) {
-  return createHmac('sha256', process.env.VAULT_SESSION_SECRET || password)
-    .update('orbit-vault-v1.1:' + digest(password) + ':' + value).digest('hex');
-}
-function setCookie(res, value, age) {
-  res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/api/vault; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`);
-}
-function sessionExpiration(req, password) {
-  const value = String(req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1);
-  if (!value) return 0;
-  const parts = value.split('.');
-  if (parts.length !== 3 || !/^\d{1,12}$/.test(parts[0]) || !/^[a-f0-9-]{36}$/.test(parts[1])) return 0;
-  const expiry = Number(parts[0]);
-  return expiry > Math.floor(Date.now() / 1000) && sameSecret(parts[2], sign(parts[0] + '.' + parts[1], password)) ? expiry * 1000 : 0;
-}
 function parseBody(req) {
   if (typeof req.body !== 'string') return req.body;
   try { return JSON.parse(req.body); } catch { return null; }
@@ -296,6 +287,10 @@ function parseImage(value) {
   const stem = value.name.replace(/[^a-zA-Z0-9._ -]/g,'_').replace(/\.[^.]*$/,'').slice(0,100).trim() || 'screenshot';
   return {name:stem+'.'+(match[1]==='jpeg'?'jpg':match[1]), data:value.data, bytes:bytes.length};
 }
+function validThumbnail(value){
+  if(typeof value!=='string'||value.length>48000||!value.startsWith('data:image/jpeg;base64,'))return false;
+  return !!parseImage({name:'preview.jpg',data:value});
+}
 function imageMetadata(value) {
   if (typeof value !== 'string') return null;
   const m = JSON.parse(value);
@@ -303,7 +298,7 @@ function imageMetadata(value) {
   return m;
 }
 async function imageRead(slot, index) {
-  const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1))];
+  const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1)), ...(index==='list'?Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(slot,i+1)):[])];
   const values=await redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)],index!=='list');
   if(index==='list')return values;
   if(!Array.isArray(values)||values.length!==2)throw Error('Invalid image read');
@@ -330,7 +325,7 @@ async function imageSummary(res, sessionExpiresAt) {
     return {slot:i+1,count:entries.length,storedBytes:entries.reduce((n,e)=>n+e.storedBytes,0),entries};
   });
   for (const s of slots) s.entries.sort((a,b)=>a.index-b.index);
-  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY&&process.env.APP_PASSWORD),redisRoundTripMs:Date.now()-started,checkedAt:Date.now(),sessionExpiresAt});
+  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY),redisRoundTripMs:Date.now()-started,checkedAt:Date.now(),sessionExpiresAt});
 }
 async function imageSlot(req, res, slot, body) {
   if (req.query?.index === 'all') {
@@ -340,7 +335,7 @@ async function imageSlot(req, res, slot, body) {
       return reply(res,400,{error:'Load the slot before deleting all screenshots.'});
     }
     const expected=Object.fromEntries(entries.map(e=>[String(e.index),e.token]));
-    const keys=[imageMetaKey(slot),...Array.from({length:MAX_IMAGES},(_,i)=>imageKey(slot,i+1))];
+    const keys=[imageMetaKey(slot),...Array.from({length:MAX_IMAGES},(_,i)=>imageKey(slot,i+1)),...Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(slot,i+1))];
     const count=await redisCommand(['EVAL',IMAGE_CLEAR_SCRIPT,String(keys.length),...keys,JSON.stringify(expected)]);
     if (count === -1) return reply(res,409,{error:'This slot changed on another device or an image expired. Load latest and confirm again.'});
     if (count !== entries.length) throw Error('Unexpected bulk delete result');
@@ -348,15 +343,25 @@ async function imageSlot(req, res, slot, body) {
   }
   if (req.query?.index === 'list') {
     if (req.method !== 'GET') return reply(res,405,{error:'List is read-only.'});
-    const fields = await imageRead(slot,'list');
-    if (!Array.isArray(fields) || fields.length % 2) throw Error('Invalid image list');
+    const [fields,previews] = await imageRead(slot,'list');
+    if (!Array.isArray(previews)||previews.length!==MAX_IMAGES||!Array.isArray(fields) || fields.length % 2) throw Error('Invalid image list');
     const entries = [];
     const now = Date.now();
     for (let i=0;i<fields.length;i+=2) {
       const index = Number(fields[i]);
       if (!Number.isInteger(index) || index<1 || index>MAX_IMAGES) continue;
       const m = imageMetadata(fields[i+1]);
-      if (m && m.expiresAt>now) entries.push({index,...m});
+      if (m && m.expiresAt>now) {
+        let thumbnail=null,details={};
+        try {
+          const preview=JSON.parse(previews[index-1]);
+          if(preview?.token===m.token){
+            if(validThumbnail(preview.data))thumbnail=preview.data;
+            if(typeof preview.name==='string'&&Number.isSafeInteger(preview.bytes)&&preview.bytes>0&&Number.isSafeInteger(preview.storedBytes)&&validRevision(preview.revision))details={name:preview.name,bytes:preview.bytes,storedBytes:preview.storedBytes,revision:preview.revision,uploadId:preview.uploadId};
+          }
+        }catch{}
+        entries.push({index,...m,...details,thumbnail});
+      }
     }
     entries.sort((a,b)=>a.index-b.index);
     return reply(res,200,{slot,indices:entries.map(e=>e.index),entries});
@@ -388,12 +393,14 @@ async function imageSlot(req, res, slot, body) {
   const record = image ? {...image,updatedAt,expiresAt,writeId:randomUUID(),uploadId} : null;
   const nextRaw = record ? packImage(record) : null;
   const nextMeta = record ? JSON.stringify({token:record.writeId,expiresAt}) : '';
+  // Details and previews expire with the original; the persistent slot hash holds no filenames or images.
+  const thumbnail=record?JSON.stringify({token:record.writeId,data:validThumbnail(body?.thumbnail)?body.thumbnail:null,name:record.name,bytes:record.bytes,storedBytes:nextRaw.length,revision:revisionOf(nextRaw),uploadId}):'';
   const stagingKey = IMAGE_PREFIX+'stage:'+randomUUID();
   if(record)await stageImage(stagingKey,nextRaw);
   let changed;
   try {
-    const keys=record?[key,imageMetaKey(slot),stagingKey]:[key,imageMetaKey(slot)];
-    changed=await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,String(keys.length),...keys,raw==null?'empty':'present',raw?sha1(raw):'',req.method==='DELETE'?'delete':'save',nextRaw?sha1(nextRaw):'',String(index),String(expiresAt),nextMeta]);
+    const keys=[key,imageMetaKey(slot),stagingKey,thumbKey(slot,index)];
+    changed=await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,String(keys.length),...keys,raw==null?'empty':'present',raw?sha1(raw):'',req.method==='DELETE'?'delete':'save',nextRaw?sha1(nextRaw):'',String(index),String(expiresAt),nextMeta,thumbnail]);
   } finally {
     // On a failed/ambiguous commit, the unique staging key is safe to delete.
     // If cleanup itself fails, the staging key has a two-minute TTL.
@@ -412,11 +419,11 @@ export default async function handler(req, res) {
   }
   // Non-simple header prevents cross-origin browser requests from silently changing data.
   if (req.headers['x-vault-request'] !== '1') return reply(res, 403, { error: 'Refresh the Vault to use the latest version.' });
-  const requiredPassword = process.env.VAULT_PASSWORD || process.env.APP_PASSWORD;
+  const requiredPassword = workspacePassword();
   if (!requiredPassword) return reply(res, 503, { error: 'Vault password is not configured.' });
   const body = parseBody(req);
   if (req.method === 'POST' && body?.action === 'logout') {
-    setCookie(res, '', 0);
+    clearSession(res);
     return reply(res, 200, { locked: true });
   }
   const { url, token } = credentials();
@@ -432,9 +439,8 @@ export default async function handler(req, res) {
         return reply(res, 429, { error: 'Too many Vault login attempts. Try again in a few minutes.' });
       }
       if (!sameSecret(body.password, requiredPassword)) return reply(res, 401, { error: 'Incorrect Vault password.' });
-      const value = `${Math.floor(Date.now()/1000) + SESSION_SECONDS}.${randomUUID()}`;
-      setCookie(res, `${value}.${sign(value, requiredPassword)}`, SESSION_SECONDS);
-      return reply(res, 200, { authenticated: true });
+      const sessionExpiresAt=issueSession(res,requiredPassword);
+      return reply(res, 200, { authenticated: true, success:true, sessionExpiresAt, geminiConfigured:!!process.env.GEMINI_API_KEY });
     }
     const sessionExpiresAt=sessionExpiration(req,requiredPassword);
     if (!sessionExpiresAt) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
@@ -451,9 +457,9 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       const raw = await redisCommand(['GET', key]);
       const draft = parseDraft(raw);
-      return reply(res, 200, { slot, ...draft, revision: revisionOf(raw) });
+      return reply(res, 200, { slot, ...draft, revision: raw == null ? MISSING_REVISION : sha1(raw) });
     }
-    if (!validRevision(body?.revision)) return reply(res, 428, { error: 'Load the slot before changing it.' });
+    if (typeof body?.revision !== 'string' || !/^(empty|[a-f0-9]{40})$/.test(body.revision)) return reply(res, 428, { error: 'Load the slot before changing it.' });
     let draft = null;
     let nextRaw = '';
     if (req.method === 'PUT') {
@@ -465,14 +471,11 @@ export default async function handler(req, res) {
       nextRaw = JSON.stringify(draft);
       if (Buffer.byteLength(nextRaw, 'utf8') > MAX_JSON_BYTES) return reply(res, 413, { error: 'Encoded draft is too large. Split it into two slots.' });
     }
-    const current = await redisCommand(['GET', key]);
-    // Validate the old record rather than overwriting an unreadable record.
-    parseDraft(current);
-    if (revisionOf(current) !== body.revision) return reply(res, 409, { error: 'This slot changed on another device. Your text was not overwritten. Copy or download your draft before loading the latest version.' });
-    const changed = await redisCommand(['EVAL', CAS_SCRIPT, '1', key, current == null ? 'empty' : 'present', current ?? '', req.method === 'DELETE' ? 'delete' : 'save', nextRaw]);
+    const changed = await redisCommand(['EVAL', CAS_SCRIPT, '1', key, body.revision === MISSING_REVISION ? 'empty' : 'present', body.revision === MISSING_REVISION ? '' : body.revision, req.method === 'DELETE' ? 'delete' : 'save', nextRaw]);
+    if (Number(changed) === -1) throw Error('Invalid saved draft');
     if (Number(changed) !== 1) return reply(res, 409, { error: 'Another device changed this slot. Your draft is still in the editor; load the latest version after saving a separate copy.' });
     if (req.method === 'DELETE') return reply(res, 200, { slot, deleted: true, revision: MISSING_REVISION });
-    return reply(res, 200, { slot, saved: true, title: draft.title, updatedAt: draft.updatedAt, revision: revisionOf(nextRaw) });
+    return reply(res, 200, { slot, saved: true, title: draft.title, updatedAt: draft.updatedAt, revision: sha1(nextRaw) });
   } catch (error) {
     // Never log code, credentials, Redis replies, or request headers.
     console.error('Vault operation failed', { method: req.method, type: error?.name || 'Error' });

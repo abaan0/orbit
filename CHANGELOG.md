@@ -1,3 +1,11 @@
+## v2.4.0
+
+- Optional Gemini, one shared signed session and global browser lock.
+- Lightweight screenshot previews with on-demand originals and unchanged image quality.
+- Atomic Code Vault revision comparisons without transferring the old record.
+- Existing records retained; no new required configuration.
+- 48 automated tests passing. See `UPDATE_V2.4.0.md`.
+
 # Changelog
 
 ## [2.0.0] - 2026-12-01

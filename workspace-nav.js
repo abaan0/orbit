@@ -20,6 +20,7 @@
     const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
     button.addEventListener('click', () => show(key)); nav.append(button); buttons.set(key,button);
   }
+  const lockButton=document.createElement('button');lockButton.type='button';lockButton.textContent='Lock';lockButton.addEventListener('click',()=>window.OrbitSession.lock());nav.append(lockButton);
   panel.append(nav); shell.after(panel);
   const filePanel = document.getElementById('orbitFileVault');
   if (filePanel) panel.append(filePanel);
@@ -105,12 +106,6 @@
   document.addEventListener('click', e => intercept(e,document.baseURI));
   new MutationObserver(() => { if (isLocked()) reset(); else if (current === 'chat') document.title = 'Copilot | Orbit'; })
     .observe(document.body,{attributes:true,attributeFilter:['data-locked']});
-  // A manual Vault lock invalidates its shared cookie. Discard the inactive view's old UI.
-  window.addEventListener('storage', event => {
-    if (event.key !== 'orbit-vault-manually-locked-v1' || event.newValue !== '1') return;
-    window.OrbitFileVault?.lockLocal();
-    const active = current === 'usage' ? 'screenshots' : current;
-    for (const [key,frame] of frames) if (key !== active) {frame.remove();frames.delete(key);}
-  });
+  window.OrbitWorkspaceHasPending=()=>Boolean(window.OrbitFileVault?.hasPending?.()||[...frames.values()].some(f=>{try{return f.contentWindow?.OrbitHasPending?.();}catch{return true;}}));
   if (!isLocked()) document.title = 'Copilot | Orbit';
 })();

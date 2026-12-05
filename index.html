@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./orbit-v2.css" />
   <link rel="stylesheet" href="./workspace-nav.css">
   <link rel="stylesheet" href="./file-vault.css">
+<script src="./workspace-session.js"></script>
 </head>
 <body data-locked>
   <div class="shell" id="workspaceShell" inert hidden>
@@ -36,7 +37,7 @@
     <main class="main">
       <header class="topbar">
         <div class="top-left"><button id="menuBtn" class="icon-btn menu-btn" aria-label="Show conversations">☰</button><div class="topbar-heading"><span class="topbar-title">Copilot</span><span class="header-subtitle">AI Chat</span></div></div>
-        <div class="top-right"><span id="statusBadge" class="status"><i></i>Checking server</span><button id="clearBtn" class="text-btn" title="Delete current conversation">Clear chat</button></div>
+        <div class="top-right"><span id="statusBadge" class="status"><i></i>Checking server</span><button id="globalLock" class="text-btn" type="button">Lock</button><button id="clearBtn" class="text-btn" title="Delete current conversation">Clear chat</button></div>
       </header>
       <section class="chat-layout">
         <div class="chat-scroll" id="chatScroll">
@@ -83,7 +84,7 @@
       <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required maxlength="1024" />
       <p class="auth-error" id="authError" role="alert" hidden></p>
       <button class="auth-submit" type="submit">Sign in</button>
-      <small>Your workspace password is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
+      <small>Your password is not stored in browser storage. The session expires after eight hours. Lock clears local working data; save important drafts first. Use only data you are authorized to transfer.</small>
     </form>
       </div>
       <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>

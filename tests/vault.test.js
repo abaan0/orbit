@@ -15,6 +15,7 @@ const get = key => {
   return db.get(key) ?? null;
 };
 const imageKey = (slot,index=1) => 'orbit:shared-screenshot-vault:v1:'+slot+(index===1?'':':'+index);
+const thumbKey=(slot,index)=>'orbit:shared-screenshot-vault:v1:thumb:'+slot+':'+index;
 const metaKey = slot=>'orbit:shared-screenshot-vault:v1:meta:'+slot;
 const originalFetch = globalThis.fetch;
 const originalEnv = {...process.env};
@@ -87,13 +88,13 @@ before(() => {
         const texts=keys.slice(55).map(k=>get(k)).filter(Boolean);
         result=[rows,texts.length,texts.reduce((n,raw)=>n+Buffer.byteLength(raw),0)];
       } else if (script.includes('local expected = cjson.decode(ARGV[1])')) {
-        assert.equal(keys.length,11);
+        assert.equal(keys.length,21);
         assert.match(script,/redis.call\('EXISTS', KEYS\[i\]\)/);
         if(failGET){failGET=false;throw new Error('simulated network failure');}
         if(beforeCAS){const fn=beforeCAS;beforeCAS=null;fn(key);}
         const expected=JSON.parse(argv[0]),hash=hashes.get(key);
         let count=0,match=hash?.get('initialized')==='1';
-        for(let i=1;i<keys.length;i++) {
+        for(let i=1;i<=10;i++) {
           const raw=get(keys[i]);
           if(raw!==null){
             const metadata=hash?.get(String(i));
@@ -103,16 +104,16 @@ before(() => {
         }
         if(!match)result=-1;
         else {
-          for(let i=1;i<keys.length;i++){db.delete(keys[i]);expiry.delete(keys[i]);hash.delete(String(i));}
+          for(let i=1;i<=10;i++){db.delete(keys[i]);expiry.delete(keys[i]);hash.delete(String(i));db.delete(keys[i+10]);expiry.delete(keys[i+10]);}
           result=count;
         }
       } else if (script.includes("redis.call('HGETALL', meta)")) {
-        assert.equal(keys.length,11);
+        assert.ok(keys.length===11||keys.length===21);
         if(failGET){failGET=false;throw new Error('simulated network failure');}
         const [nowRaw,ttlRaw,mode]=argv,now=Number(nowRaw),ttl=Number(ttlRaw);
         const hash=hashes.get(key)||new Map();hashes.set(key,hash);
         if(hash.get('initialized')!=='1'){
-          for(let i=1;i<keys.length;i++){
+          for(let i=1;i<=10;i++){
             const raw=get(keys[i]);if(raw===null)continue;
             imageBodyReads++;
             let created=now;try{const t=Number(readHeader(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
@@ -122,18 +123,18 @@ before(() => {
           }
           hash.set('initialized','1');
         }
-        if(mode==='list')result=[...hash].flat();
+        if(mode==='list')result=[[...hash].flat(),keys.slice(11).map(get)];
         else{imageBodyReads++;result=[get(keys[Number(mode)]),hash.get(mode)??null];}
       } else if (script.includes("redis.call('HSET', KEYS[2]")) {
-        assert.ok(keys.length===2||keys.length===3);assert.match(script,/'PEXPIREAT'/);assert.match(script,/redis.sha1hex\(current\)/);
+        assert.equal(keys.length,4);assert.match(script,/'PEXPIREAT'/);assert.match(script,/redis.sha1hex\(current\)/);
         if(beforeCAS){const fn=beforeCAS;beforeCAS=null;fn(key);}
-        const old=get(key),[kind,expected,action,raw,index,expiresAt,metadata]=argv;
+        const old=get(key),[kind,expected,action,raw,index,expiresAt,metadata,thumbnail]=argv;
         const matches=kind==='empty'?old===null:old!==null&&sha1(old)===expected;
         if(!matches)result=0;
         else {
           const hash=hashes.get(keys[1]);assert.ok(hash);
-          if(action==='delete'){db.delete(key);expiry.delete(key);hash.delete(index);}
-          else{const staged=get(keys[2]);if(!staged||sha1(staged)!==raw)return new Response(JSON.stringify({result:-1}),{status:200});db.set(key,staged);db.delete(keys[2]);expiry.delete(keys[2]);expiry.set(key,Number(expiresAt));hash.set(index,metadata);}
+          if(action==='delete'){db.delete(key);expiry.delete(key);hash.delete(index);db.delete(keys[3]);expiry.delete(keys[3]);}
+          else{const staged=get(keys[2]);if(!staged||sha1(staged)!==raw)return new Response(JSON.stringify({result:-1}),{status:200});db.set(key,staged);db.delete(keys[2]);expiry.delete(keys[2]);expiry.set(key,Number(expiresAt));hash.set(index,metadata);if(thumbnail){db.set(keys[3],thumbnail);expiry.set(keys[3],Number(expiresAt));}else{db.delete(keys[3]);expiry.delete(keys[3]);}}
           result=1;
         }
       } else if (script.includes("redis.call('INCR'")) {
@@ -142,11 +143,13 @@ before(() => {
         if (n >= Number(argv[0])) result = 0;
         else { db.set(key, String(n + 1)); result = 1; }
       } else {
-        assert.match(script, /current ~= ARGV\[2\]/);
+        assert.match(script, /redis.sha1hex\(current\) ~= ARGV\[2\]/);
+        if(failGET){failGET=false;throw Error('simulated network failure');}
         if (beforeCAS) { const fn = beforeCAS; beforeCAS = null; fn(key); }
         const old = db.get(key);
         const [kind, expected, action, raw] = argv;
-        const matches = kind === 'empty' ? old === undefined : old === expected;
+        const matches = kind === 'empty' ? old === undefined : old!==undefined&&sha1(old) === expected;
+        if(matches&&old!==undefined){try{if(typeof JSON.parse(old).code!=='string')return new Response(JSON.stringify({result:-1}),{status:200});}catch{return new Response(JSON.stringify({result:-1}),{status:200});}}
         if (!matches) result = 0;
         else { if (action === 'delete') db.delete(key); else db.set(key, raw); result = 1; }
       }
@@ -190,7 +193,7 @@ test('legacy records, exact 6,000 lines, independent slots and deletion', async(
   const cookie = (await login()).cookie;
   db.set(slotKey(1),JSON.stringify({title:'Legacy',code:'hello\n',updatedAt:123456789}));
   const old = (await call('GET',{cookie})).data;
-  assert.equal(old.code,'hello\n'); assert.match(old.revision,/^[0-9a-f]{64}$/);
+  assert.equal(old.code,'hello\n'); assert.match(old.revision,/^[0-9a-f]{40}$/);
   const code = Array.from({length:6000},(_,i)=>`* Sample ${i+1}\t\"नमस्ते\"`).join('\n')+'\n';
   const saved = await call('PUT',{cookie,body:{title:'  Synthetic  ',code,revision:old.revision}});
   assert.equal(saved.status,200);
@@ -302,7 +305,7 @@ test('new images expire after exactly 24 hours; list polls return metadata only,
   assert.equal(expiry.has(slotKey(slot)),false);
   const reads=imageBodyReads;
   const list=await call('GET',{cookie,kind,slot,index:'list'});
-  assert.deepEqual(list.data.entries,[{index,token:s.data.syncToken,expiresAt:s.data.expiresAt}]);
+  assert.equal(list.data.entries.length,1);assert.equal(list.data.entries[0].token,s.data.syncToken);assert.equal(list.data.entries[0].expiresAt,s.data.expiresAt);assert.equal(list.data.entries[0].thumbnail,null);assert.equal(list.data.entries[0].revision,s.data.revision);
   assert.equal(JSON.stringify(list.data).includes(data),false);
   assert.equal(imageBodyReads,reads);
   const loaded=await call('GET',{cookie,kind,slot,index});
@@ -408,13 +411,13 @@ test('event-driven refresh reuses unchanged images, fetches replacements, remove
   }};
   runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,resumeRefresh,expired};\n})();',context);
   const first=await context.check.fetchSlot(1);
-  assert.deepEqual(calls,['list','1']);assert.equal(first.size,1);
+  assert.deepEqual(calls,['list']);assert.equal(first.size,1);assert.equal(first.get(1).data,undefined);
   calls.length=0;
   const unchanged=await context.check.fetchSlot(1,first);
   assert.deepEqual(calls,['list']);assert.equal(unchanged.get(1),first.get(1));
   calls.length=0;entries=[{index:1,token:token2,expiresAt:deadline}];
   const replacement=await context.check.fetchSlot(1,unchanged);
-  assert.deepEqual(calls,['list','1']);assert.equal(replacement.get(1).syncToken,token2);
+  assert.deepEqual(calls,['list']);assert.equal(replacement.get(1).syncToken,token2);
   calls.length=0;entries=[{index:2,token:token1,expiresAt:Date.now()-1}];
   const removed=await context.check.fetchSlot(1,replacement);
   assert.equal(removed.size,0);assert.deepEqual(calls,['list']);
@@ -471,27 +474,29 @@ test('binary storage saves original bytes, reduces encoded size, preserves expir
   assert.equal((await call('DELETE',{cookie,kind,slot,index,body:{revision:reloaded.data.revision}})).status,200);
 });
 
-test('cross-slot cache avoids image downloads, invalidates changed/deleted records, and clears on lock',async()=>{
+test('thumbnail gallery fetches no original until requested; originals cache across slots and invalidates on revisions',async()=>{
   const {readFile}=await import('node:fs/promises');const {runInNewContext}=await import('node:vm');
-  const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');
-  const boundary=source.indexOf("$('login').onsubmit");
+  const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');const boundary=source.indexOf("$('login').onsubmit");
   const calls=[];let now=Date.now();const token='1'.repeat(40),other='2'.repeat(40),deadline=now+10000;
-  const entry=(index,tokenValue=token,expiresAt=deadline)=>({index,token:tokenValue,expiresAt});
+  const preview='data:image/jpeg;base64,/9j/2Q==';
+  const entry=(index,tokenValue=token,expiresAt=deadline)=>({index,token:tokenValue,expiresAt,thumbnail:preview});
   const slots=[{slot:1,entries:[entry(1)]},{slot:2,entries:[entry(1,other)]},{slot:3,entries:[]},{slot:4,entries:[]},{slot:5,entries:[]}];
   const context={Date:{now:()=>now},Map,Set,AbortSignal,document:{getElementById:()=>({open:false,removeAttribute(){},textContent:''})},fetch:async(url)=>{
     const match=/slot=(\d+)&index=(\w+)/.exec(url),slot=Number(match[1]),index=match[2];calls.push([slot,index]);
     const entries=slots[slot-1].entries,e=entries.find(v=>String(v.index)===index);
     const data=index==='list'?{slot,entries}:{slot,index:Number(index),revision:'a'.repeat(64),image:e?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,storedBytes:123,syncToken:e.token,expiresAt:e.expiresAt}:null};return {ok:true,json:async()=>data};
   }};
-  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,cacheReconcile,cacheGet,cachePrune,cachePut,cacheClear,clearSessionImages,state:()=>({bytes:cacheBytes,size:imageCache.size,limit:CACHE_LIMIT})};\n})();',context);
-  const c=context.check;
-  const a=await c.fetchSlot(1);await c.fetchSlot(2);calls.length=0;
-  const again=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list']]);assert.equal(again.get(1),a.get(1));
+  runInNewContext(source.slice(0,boundary)+'\nunlocked=true;globalThis.check={fetchSlot,originalFor,cacheReconcile,cacheGet,cachePrune,clearSessionImages,state:()=>({bytes:cacheBytes,size:imageCache.size,limit:CACHE_LIMIT})};\n})();',context);
+  const c=context.check,a=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list']]);assert.equal(a.get(1).thumbnail,preview);assert.equal(a.get(1).data,undefined);
+  const full=await c.originalFor(a.get(1));assert.equal(full.data,'data:image/png;base64,AAAA');assert.deepEqual(calls,[[1,'list'],[1,'1']]);
+  await c.fetchSlot(2);calls.length=0;
+  const again=await c.fetchSlot(1);assert.equal(await c.originalFor(again.get(1)),full);assert.deepEqual(calls,[[1,'list']]);
   slots[0].entries=[entry(1,other)];c.cacheReconcile({slots});calls.length=0;
-  const changed=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list'],[1,'1']]);assert.equal(changed.get(1).syncToken,other);
-  slots[1].entries=[];c.cacheReconcile({slots});assert.equal(c.cacheGet(2,entry(1,other)),null);
+  const changed=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list']]);assert.equal(changed.get(1).syncToken,other);
+  await assert.rejects(()=>c.originalFor(a.get(1)),/changed or expired/);
+  await c.originalFor(changed.get(1));assert.equal(c.state().size,1);
   now=deadline+1;c.cachePrune();assert.equal(c.state().size,0);
-  now=deadline-1;await c.fetchSlot(1);assert.equal(c.state().size,1);c.clearSessionImages();assert.equal(c.state().size,0);assert.equal(c.state().bytes,0);
+  now=deadline-1;await c.originalFor(changed.get(1));assert.equal(c.state().size,1);c.clearSessionImages();assert.equal(c.state().size,0);assert.equal(c.state().bytes,0);
 });
 
 test('cross-slot cache is bounded, evicts least-recently-used entries, and expires without polling',async()=>{
@@ -504,4 +509,14 @@ test('cross-slot cache is bounded, evicts least-recently-used entries, and expir
   assert.equal(c.state().size,3);assert.ok(c.cacheGet(1,{index:1,token,expiresAt}));c.cachePut(4,1,image);
   assert.equal(c.cacheGet(2,{index:1,token,expiresAt}),null);assert.ok(c.cacheGet(1,{index:1,token,expiresAt}));assert.ok(c.state().bytes<=c.state().limit);
   c.scheduleExpiry();assert.equal(timer.delay,4000);now=5000;timer.fn();assert.equal(c.state().size,0);assert.equal(c.state().bytes,0);
+});
+
+test('thumbnail is stored separately, atomically, expires with original and is removed by deletion',async()=>{
+  db.delete(limiter);const {cookie}=await login();const slot=1,index=9,kind='image';
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const thumbnail='data:image/jpeg;base64,/9j/2Q==';
+  const s=await call('PUT',{cookie,kind,slot,index,body:{name:'thumb.png',data,thumbnail,revision:'empty'}});assert.equal(s.status,200);
+  const list=await call('GET',{cookie,kind,slot,index:'list'}),entry=list.data.entries.find(e=>e.index===index);assert.equal(entry.thumbnail,thumbnail);assert.equal(entry.revision,s.data.revision);assert.equal(expiry.get(thumbKey(slot,index)),s.data.expiresAt);assert.ok(!JSON.stringify(list.data).includes(data));
+  const full=await call('GET',{cookie,kind,slot,index});assert.equal(full.data.image.data,data);
+  assert.equal((await call('DELETE',{cookie,kind,slot,index,body:{revision:s.data.revision}})).status,200);assert.equal(get(thumbKey(slot,index)),null);
 });
