@@ -20,6 +20,9 @@ const originalFetch = globalThis.fetch;
 const originalEnv = {...process.env};
 let beforeCAS = null;
 let failGET = false;
+let failStage=false, corruptStage=false;
+const sha1=raw=>createHash('sha1').update(raw).digest('hex');
+const readHeader=raw=>{if(Buffer.isBuffer(raw)&&raw.subarray(0,7).toString()==='ORBIT2:')return JSON.parse(raw.subarray(7,raw.indexOf(10,7)));return JSON.parse(raw);};
 const slotKey = n => 'orbit:shared-code-vault:v1:' + n;
 const limiter = 'orbit:vault:login-limit:v1';
 const password = 'test-only-a-long-random-password';
@@ -33,11 +36,23 @@ before(() => {
   delete process.env.UPSTASH_REDIS_REST_URL;
   delete process.env.UPSTASH_REDIS_REST_TOKEN;
   globalThis.fetch = async (_url, options) => {
+    const url=new URL(_url);
+    if(url.pathname.startsWith('/set/')){
+      assert.equal(options.headers['Content-Type'],'application/octet-stream');
+      assert.equal(url.searchParams.get('EX'),'120');assert.ok(Buffer.isBuffer(options.body));
+      if(failStage){failStage=false;throw Error('simulated staging failure');}
+      const key=decodeURIComponent(url.pathname.slice(5));
+      const bytes=Buffer.from(options.body);
+      if(corruptStage){corruptStage=false;bytes[bytes.length-1]^=1;}
+      db.set(key,bytes);expiry.set(key,Date.now()+120000);
+      return new Response(JSON.stringify({result:'OK'}),{status:200});
+    }
     const [op, ...args] = JSON.parse(options.body);
     let result;
     if (op === 'GET') {
       if (failGET) { failGET = false; throw new Error('simulated network failure'); }
       result = get(args[0]);
+    } else if (op === 'DEL') {result=db.delete(args[0])?1:0;expiry.delete(args[0]);
     } else if (op === 'EXISTS') {
       result = db.has(args[0]) ? 1 : 0;
     } else if (op === 'EVAL') {
@@ -54,7 +69,7 @@ before(() => {
           if(hash.get('initialized')!=='1'){
             for(let i=1;i<group.length;i++){
               const raw=get(group[i]);if(raw===null)continue;imageBodyReads++;
-              let created=now;try{const t=Number(JSON.parse(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
+              let created=now;try{const t=Number(readHeader(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
               const expiresAt=created+ttl;
               if(expiresAt<=now){db.delete(group[i]);expiry.delete(group[i]);hash.delete(String(i));}
               else{expiry.set(group[i],expiresAt);hash.set(String(i),JSON.stringify({token:createHash('sha1').update(raw).digest('hex'),expiresAt}));}
@@ -100,7 +115,7 @@ before(() => {
           for(let i=1;i<keys.length;i++){
             const raw=get(keys[i]);if(raw===null)continue;
             imageBodyReads++;
-            let created=now;try{const t=Number(JSON.parse(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
+            let created=now;try{const t=Number(readHeader(raw).updatedAt);if(t>0&&t<=now)created=t;}catch{}
             const expiresAt=created+ttl;
             if(expiresAt<=now){db.delete(keys[i]);expiry.delete(keys[i]);hash.delete(String(i));}
             else{expiry.set(keys[i],expiresAt);hash.set(String(i),JSON.stringify({token:createHash('sha1').update(raw).digest('hex'),expiresAt}));}
@@ -110,15 +125,15 @@ before(() => {
         if(mode==='list')result=[...hash].flat();
         else{imageBodyReads++;result=[get(keys[Number(mode)]),hash.get(mode)??null];}
       } else if (script.includes("redis.call('HSET', KEYS[2]")) {
-        assert.equal(keys.length,2);assert.match(script,/'PXAT'/);
+        assert.ok(keys.length===2||keys.length===3);assert.match(script,/'PEXPIREAT'/);assert.match(script,/redis.sha1hex\(current\)/);
         if(beforeCAS){const fn=beforeCAS;beforeCAS=null;fn(key);}
         const old=get(key),[kind,expected,action,raw,index,expiresAt,metadata]=argv;
-        const matches=kind==='empty'?old===null:old===expected;
+        const matches=kind==='empty'?old===null:old!==null&&sha1(old)===expected;
         if(!matches)result=0;
         else {
           const hash=hashes.get(keys[1]);assert.ok(hash);
           if(action==='delete'){db.delete(key);expiry.delete(key);hash.delete(index);}
-          else{db.set(key,raw);expiry.set(key,Number(expiresAt));hash.set(index,metadata);}
+          else{const staged=get(keys[2]);if(!staged||sha1(staged)!==raw)return new Response(JSON.stringify({result:-1}),{status:200});db.set(key,staged);db.delete(keys[2]);expiry.delete(keys[2]);expiry.set(key,Number(expiresAt));hash.set(index,metadata);}
           result=1;
         }
       } else if (script.includes("redis.call('INCR'")) {
@@ -136,6 +151,10 @@ before(() => {
         else { if (action === 'delete') db.delete(key); else db.set(key, raw); result = 1; }
       }
     } else throw new Error('Unexpected command: ' + op);
+    if(options.headers['Upstash-Encoding']==='base64'){
+      const encode=v=>Array.isArray(v)?v.map(encode):Buffer.isBuffer(v)||typeof v==='string'?Buffer.from(v).toString('base64'):v;
+      result=encode(result);
+    }
     return new Response(JSON.stringify({result}), {status:200});
   };
 });
@@ -410,7 +429,7 @@ test('usage summary is authenticated, read-only, counts all slots, excludes expi
   // A fresh cookie without consuming another login in the existing mock rate limiter.
   db.delete(limiter);const cookie=(await login()).cookie;
   const first=await call('GET',{kind:'summary',cookie});assert.equal(first.status,200);
-  assert.equal(first.data.slots.length,5);assert.equal(first.data.redis,'online');
+  assert.equal(first.data.slots.length,5);assert.equal(first.data.redis,'online');assert.ok(first.data.sessionExpiresAt>first.data.checkedAt);assert.ok(first.data.sessionExpiresAt-first.data.checkedAt<=8*3600000);
   assert.equal(first.data.totalCount,first.data.slots.reduce((n,s)=>n+s.count,0));
   assert.equal(first.data.storedBytes,first.data.slots.reduce((n,s)=>n+s.storedBytes,0));
   assert.equal(first.data.textCount,[1,2,3,4,5].filter(i=>get(slotKey(i))!==null).length);
@@ -424,4 +443,65 @@ test('usage summary is authenticated, read-only, counts all slots, excludes expi
   db.set(k,'legacy expired');expiry.set(k,Date.now()-1);h.set('10',JSON.stringify({token:'a'.repeat(40),expiresAt:Date.now()-1}));
   const third=await call('GET',{kind:'summary',cookie});assert.equal(third.data.slots[4].entries.some(e=>e.index===10),false);
   assert.equal(imageBodyReads,count);
+});
+
+
+test('binary storage saves original bytes, reduces encoded size, preserves expiry, rejects failed/corrupt staging',async()=>{
+  db.delete(limiter);const {cookie}=await login(),kind='image',slot=5,index=9;
+  const key=imageKey(slot,index);db.delete(key);expiry.delete(key);hashes.get(metaKey(slot))?.delete(String(index));
+  // Large synthetic PNG-shaped fixture with non-UTF8 bytes; signature checks match production.
+  const payload=Buffer.alloc(100000,0xff);Buffer.from([137,80,78,71,13,10,26,10]).copy(payload);payload.write('IHDR',12);
+  const data='data:image/png;base64,'+payload.toString('base64');
+  const body={name:'binary.png',data,revision:'empty'};
+  const first=await call('PUT',{cookie,kind,slot,index,body});assert.equal(first.status,200);
+  const raw=get(key);assert.ok(Buffer.isBuffer(raw));assert.equal(raw.subarray(0,7).toString(),'ORBIT2:');
+  assert.deepEqual(raw.subarray(raw.indexOf(10,7)+1),payload);
+  assert.ok(first.data.storedBytes<data.length*0.76);assert.equal(first.data.storedBytes,raw.length);
+  assert.equal(expiry.get(key),first.data.expiresAt);
+  const latest=await call('GET',{cookie,kind,slot,index});assert.equal(latest.data.image.data,data);assert.equal(latest.data.revision,first.data.revision);
+  for(const mode of ['fail','corrupt']){
+    if(mode==='fail')failStage=true;else corruptStage=true;
+    const response=await call('PUT',{cookie,kind,slot,index,body:{...body,name:'replacement.png',revision:first.data.revision}});
+    assert.equal(response.status,502);assert.deepEqual(get(key),raw);
+  }
+  assert.equal([...db.keys()].filter(k=>k.includes(':stage:')).length,0);
+  const savedSummary=await call('GET',{cookie,kind:'summary'});assert.equal(savedSummary.data.slots[slot-1].entries.find(e=>e.index===index).storedBytes,raw.length);
+  // Metadata reconstruction can also read a binary header and preserve original expiry.
+  hashes.delete(metaKey(slot));const reloaded=await call('GET',{cookie,kind,slot,index});assert.equal(reloaded.data.image.data,data);assert.equal(reloaded.data.image.expiresAt,first.data.expiresAt);
+  assert.equal((await call('DELETE',{cookie,kind,slot,index,body:{revision:reloaded.data.revision}})).status,200);
+});
+
+test('cross-slot cache avoids image downloads, invalidates changed/deleted records, and clears on lock',async()=>{
+  const {readFile}=await import('node:fs/promises');const {runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');
+  const boundary=source.indexOf("$('login').onsubmit");
+  const calls=[];let now=Date.now();const token='1'.repeat(40),other='2'.repeat(40),deadline=now+10000;
+  const entry=(index,tokenValue=token,expiresAt=deadline)=>({index,token:tokenValue,expiresAt});
+  const slots=[{slot:1,entries:[entry(1)]},{slot:2,entries:[entry(1,other)]},{slot:3,entries:[]},{slot:4,entries:[]},{slot:5,entries:[]}];
+  const context={Date:{now:()=>now},Map,Set,AbortSignal,document:{getElementById:()=>({open:false,removeAttribute(){},textContent:''})},fetch:async(url)=>{
+    const match=/slot=(\d+)&index=(\w+)/.exec(url),slot=Number(match[1]),index=match[2];calls.push([slot,index]);
+    const entries=slots[slot-1].entries,e=entries.find(v=>String(v.index)===index);
+    const data=index==='list'?{slot,entries}:{slot,index:Number(index),revision:'a'.repeat(64),image:e?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,storedBytes:123,syncToken:e.token,expiresAt:e.expiresAt}:null};return {ok:true,json:async()=>data};
+  }};
+  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={fetchSlot,cacheReconcile,cacheGet,cachePrune,cachePut,cacheClear,clearSessionImages,state:()=>({bytes:cacheBytes,size:imageCache.size,limit:CACHE_LIMIT})};\n})();',context);
+  const c=context.check;
+  const a=await c.fetchSlot(1);await c.fetchSlot(2);calls.length=0;
+  const again=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list']]);assert.equal(again.get(1),a.get(1));
+  slots[0].entries=[entry(1,other)];c.cacheReconcile({slots});calls.length=0;
+  const changed=await c.fetchSlot(1);assert.deepEqual(calls,[[1,'list'],[1,'1']]);assert.equal(changed.get(1).syncToken,other);
+  slots[1].entries=[];c.cacheReconcile({slots});assert.equal(c.cacheGet(2,entry(1,other)),null);
+  now=deadline+1;c.cachePrune();assert.equal(c.state().size,0);
+  now=deadline-1;await c.fetchSlot(1);assert.equal(c.state().size,1);c.clearSessionImages();assert.equal(c.state().size,0);assert.equal(c.state().bytes,0);
+});
+
+test('cross-slot cache is bounded, evicts least-recently-used entries, and expires without polling',async()=>{
+  const {readFile}=await import('node:fs/promises');const {runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('../screenshot-vault.js',import.meta.url),'utf8');const boundary=source.indexOf("$('login').onsubmit");
+  let now=1000,timer=null;const context={Date:{now:()=>now},Map,Set,setTimeout:(fn,delay)=>{timer={fn,delay};return 1;},clearTimeout:()=>{timer=null;}};
+  runInNewContext(source.slice(0,boundary)+'\nglobalThis.check={cachePut,cacheGet,cacheClear,scheduleExpiry,state:()=>({bytes:cacheBytes,size:imageCache.size,limit:CACHE_LIMIT})};\n})();',context);
+  const c=context.check,token='1'.repeat(40),expiresAt=5000,image={data:'A'.repeat(5*1024*1024),syncToken:token,expiresAt};
+  c.cachePut(1,1,image);c.cachePut(2,1,image);c.cachePut(3,1,image);
+  assert.equal(c.state().size,3);assert.ok(c.cacheGet(1,{index:1,token,expiresAt}));c.cachePut(4,1,image);
+  assert.equal(c.cacheGet(2,{index:1,token,expiresAt}),null);assert.ok(c.cacheGet(1,{index:1,token,expiresAt}));assert.ok(c.state().bytes<=c.state().limit);
+  c.scheduleExpiry();assert.equal(timer.delay,4000);now=5000;timer.fn();assert.equal(c.state().size,0);assert.equal(c.state().bytes,0);
 });

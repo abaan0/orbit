@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#202020" />
   <meta name="description" content="Orbit is a project in development. Authorized members can sign in." />
-  <title>Orbit</title>
+  <title>Orbit | Project in development</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icons/orbit-192.png">
@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./copilot.css" />
   <link rel="stylesheet" href="./orbit-v2.css" />
   <link rel="stylesheet" href="./workspace-nav.css">
+  <link rel="stylesheet" href="./file-vault.css">
 </head>
 <body data-locked>
   <div class="shell" id="workspaceShell" inert hidden>
@@ -25,7 +26,7 @@
       </label>
       <button class="new-chat" id="newChatBtn"><span>＋</span> New chat</button>
       <a class="new-chat" href="./vault.html" style="display:flex;align-items:center;gap:8px;text-decoration:none;margin-top:8px;box-sizing:border-box;justify-content:flex-start"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m9 9-3 3 3 3m6-6 3 3-3 3"/></svg> Code Vault</a>
-      <div class="orbit-quick-links"><a href="./screenshots.html">Screenshots</a><a href="./screenshots.html#usage">Health &amp; usage</a></div>
+      <div class="orbit-quick-links"><button type="button" id="openFileVault">File Vault</button><a href="./screenshots.html">Screenshots</a><a href="./screenshots.html#usage">Health &amp; usage</a></div>
       <button type="button" id="installOrbit" class="orbit-install" hidden>Install Orbit</button>
       <div id="localStorageState" class="orbit-local-info" role="status">Opening local chat storage…</div>
       <div class="section-label">Recent conversations</div>
@@ -76,22 +77,43 @@
           <p>Orbit is an ongoing personal development project. The public experience is not available yet.</p>
         </div>
     <form class="auth-panel" id="authForm">
-      <h2 id="loginTitle">Contact Us</h2>
-      <p>Share your communication information to be notifed first about the updates! <source></p>
-      <label for="passwordInput">Get notifed</label>
-      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your Email address" required maxlength="1024" />
+      <h2 id="loginTitle">Member access</h2>
+      <p>Enter your workspace password if you have been granted access.</p>
+      <label for="passwordInput">Workspace password</label>
+      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required maxlength="1024" />
       <p class="auth-error" id="authError" role="alert" hidden></p>
-      <button class="auth-submit" type="submit">Submit</button>
-      <small>Your email address is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
+      <button class="auth-submit" type="submit">Sign in</button>
+      <small>Your workspace password is retained in this browser tab for the session only. Use only data you are authorized to transfer.</small>
     </form>
       </div>
       <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
     <noscript>JavaScript is required to sign in.</noscript>
     </div>
   </section>
+  <section id="orbitFileVault" class="file-vault" hidden aria-labelledby="fileVaultTitle">
+    <header class="fv-heading"><div><h1 id="fileVaultTitle">File Vault</h1><p>Temporary file transfer between your devices.</p></div><span id="fvCount" class="fv-badge">0 / 5</span></header>
+    <p id="fvStatus" role="status" aria-live="polite" class="fv-status">Unlock the Vault to access files.</p>
+    <form id="fvLogin" class="fv-panel" hidden>
+      <label for="fvPassword">Vault password</label>
+      <div class="fv-actions"><input type="password" id="fvPassword" required maxlength="1024" autocomplete="current-password"><button type="submit" class="fv-primary">Unlock</button></div>
+    </form>
+    <div id="fvWorkspace" hidden>
+      <div class="fv-panel fv-upload" id="fvDrop">
+        <strong>Upload a file</strong><p>PDF, Excel, Word, ZIP, logs and other files. Maximum 3 MB each.</p>
+        <input type="file" id="fvInput" aria-label="Choose a file" hidden>
+        <div class="fv-actions"><button type="button" id="fvChoose">Choose file</button><button type="button" id="fvUpload" class="fv-primary" disabled>Upload</button></div>
+        <p id="fvSelected" class="fv-note">No file selected.</p>
+        <p class="fv-note">Files expire 24 hours after upload. Only transfer files you are authorized to share and keep the original separately.</p>
+      </div>
+      <div class="fv-list-heading"><h2>Saved files</h2><div class="fv-actions"><button type="button" id="fvReload">Load latest</button><button type="button" id="fvLock">Lock</button></div></div>
+      <div id="fvList" class="fv-list"></div>
+      <section id="fvDownload" class="fv-panel" hidden aria-label="Prepared file"><strong id="fvDownloadName"></strong><p>File ready. Save it to your device or use the system share sheet.</p><div class="fv-actions"><a id="fvSave" download>Save file</a><button type="button" id="fvShare" hidden>Share</button><button type="button" id="fvClose">Close</button></div></section>
+    </div>
+  </section>
   <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="./app.js"></script>
   <script src="./pwa.js" defer></script>
+  <script src="./file-vault.js" defer></script>
   <script src="./workspace-nav.js" defer></script>
 </body>
 </html>

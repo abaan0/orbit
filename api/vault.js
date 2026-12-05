@@ -1,3 +1,4 @@
+import { handleFileVault } from '../lib/file-vault.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 // V1.1: unchanged Redis slot keys, atomic compare-and-swap, short-lived vault session.
@@ -46,7 +47,12 @@ if redis.call('HGET', meta, 'initialized') ~= '1' then
   for i = 2, #KEYS do
     local raw = redis.call('GET', KEYS[i])
     if raw then
-      local ok, obj = pcall(cjson.decode, raw)
+      local header = raw
+      if string.sub(raw, 1, 7) == 'ORBIT2:' then
+        local boundary = string.find(raw, '\\n', 8, true)
+        header = boundary and string.sub(raw, 8, boundary-1) or ''
+      end
+      local ok, obj = pcall(cjson.decode, header)
       local created = now
       if ok and type(obj) == 'table' then
         local t = tonumber(obj.updatedAt)
@@ -81,7 +87,12 @@ if redis.call('HGET', meta, 'initialized') ~= '1' then
   for i = 2, #KEYS do
     local raw = redis.call('GET', KEYS[i])
     if raw then
-      local ok, obj = pcall(cjson.decode, raw)
+      local header = raw
+      if string.sub(raw, 1, 7) == 'ORBIT2:' then
+        local boundary = string.find(raw, '\\n', 8, true)
+        header = boundary and string.sub(raw, 8, boundary-1) or ''
+      end
+      local ok, obj = pcall(cjson.decode, header)
       local created = now
       if ok and type(obj) == 'table' then
         local t = tonumber(obj.updatedAt)
@@ -131,18 +142,23 @@ for i = 56, 60 do
   if length > 0 then textCount = textCount + 1; textBytes = textBytes + length end
 end
 return {out, textCount, textBytes}`;
+// The staging key holds binary bytes for at most two minutes. Compare the exact
+// current value by digest, then atomically promote the verified staged record.
 const IMAGE_CAS_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if ARGV[1] == 'empty' then
   if current then return 0 end
 else
-  if not current or current ~= ARGV[2] then return 0 end
+  if not current or redis.sha1hex(current) ~= ARGV[2] then return 0 end
 end
 if ARGV[3] == 'delete' then
   redis.call('DEL', KEYS[1])
   redis.call('HDEL', KEYS[2], ARGV[5])
 else
-  redis.call('SET', KEYS[1], ARGV[4], 'PXAT', ARGV[6])
+  local staged = redis.call('GET', KEYS[3])
+  if not staged or redis.sha1hex(staged) ~= ARGV[4] then return -1 end
+  redis.call('RENAME', KEYS[3], KEYS[1])
+  redis.call('PEXPIREAT', KEYS[1], ARGV[6])
   redis.call('HSET', KEYS[2], ARGV[5], ARGV[7])
 end
 return 1`;
@@ -195,19 +211,48 @@ function credentials() {
   return { url: process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL,
     token: process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN };
 }
-async function redisCommand(command) {
+async function redisCommand(command, binaryResponse = false) {
   const { url, token } = credentials();
   const body = JSON.stringify(command);
   if (Buffer.byteLength(body, 'utf8') > 9_500_000) {
     const error = new Error('Redis request is too large.'); error.httpStatus = 413; throw error;
   }
   const response = await fetch(url, { method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(binaryResponse ? {'Upstash-Encoding':'base64'} : {}) },
     body, signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('Redis request failed');
   const result = await response.json();
   if (result.error || !Object.hasOwn(result, 'result')) throw new Error('Redis command failed');
   return result.result;
+}
+// Upstash REST accepts raw binary request bodies in URL-command form.
+// SET with EX ensures an interrupted write never leaves a permanent staging key.
+async function stageImage(key, bytes) {
+  const {url,token}=credentials();
+  const response=await fetch(`${url.replace(/\/+$/, '')}/set/${encodeURIComponent(key)}?EX=120`, {
+    method:'POST', headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/octet-stream'},
+    body:bytes, signal:AbortSignal.timeout(15000)
+  });
+  if(!response.ok)throw Error('Binary staging request failed');
+  const result=await response.json();
+  if(result.error||result.result!=='OK')throw Error('Binary staging rejected');
+}
+const sha1 = bytes => createHash('sha1').update(bytes).digest('hex');
+// Small UTF-8 header followed by the exact original image bytes. No Base64 at rest.
+function packImage(record) {
+  const {data,...header}=record;
+  const [prefix,encoded]=data.split(',');
+  const metadata=JSON.stringify({...header,mime:prefix.slice(5,-7)});
+  return Buffer.concat([Buffer.from('ORBIT2:'+metadata+'\n','utf8'),Buffer.from(encoded,'base64')]);
+}
+function unpackImage(raw) {
+  if(raw.subarray(0,7).toString('ascii')!=='ORBIT2:')return JSON.parse(raw.toString('utf8'));
+  const boundary=raw.indexOf(10,7);
+  if(boundary<7||boundary>2048)throw Error('Invalid binary image header');
+  const header=JSON.parse(raw.subarray(7,boundary).toString('utf8'));
+  const bytes=raw.subarray(boundary+1);
+  if(!['image/png','image/jpeg','image/webp'].includes(header.mime)||header.bytes!==bytes.length)throw Error('Invalid binary image record');
+  return {...header,data:`data:${header.mime};base64,${bytes.toString('base64')}`};
 }
 function sign(value, password) {
   return createHmac('sha256', process.env.VAULT_SESSION_SECRET || password)
@@ -216,13 +261,13 @@ function sign(value, password) {
 function setCookie(res, value, age) {
   res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/api/vault; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`);
 }
-function authenticated(req, password) {
+function sessionExpiration(req, password) {
   const value = String(req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1);
-  if (!value) return false;
+  if (!value) return 0;
   const parts = value.split('.');
-  if (parts.length !== 3 || !/^\d{1,12}$/.test(parts[0]) || !/^[a-f0-9-]{36}$/.test(parts[1])) return false;
+  if (parts.length !== 3 || !/^\d{1,12}$/.test(parts[0]) || !/^[a-f0-9-]{36}$/.test(parts[1])) return 0;
   const expiry = Number(parts[0]);
-  return expiry > Math.floor(Date.now() / 1000) && sameSecret(parts[2], sign(parts[0] + '.' + parts[1], password));
+  return expiry > Math.floor(Date.now() / 1000) && sameSecret(parts[2], sign(parts[0] + '.' + parts[1], password)) ? expiry * 1000 : 0;
 }
 function parseBody(req) {
   if (typeof req.body !== 'string') return req.body;
@@ -259,9 +304,13 @@ function imageMetadata(value) {
 }
 async function imageRead(slot, index) {
   const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1))];
-  return redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)]);
+  const values=await redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)],index!=='list');
+  if(index==='list')return values;
+  if(!Array.isArray(values)||values.length!==2)throw Error('Invalid image read');
+  const decode=value=>value==null||value===false?null:Buffer.from(value,'base64');
+  return [decode(values[0]),decode(values[1])?.toString('utf8')??null];
 }
-async function imageSummary(res) {
+async function imageSummary(res, sessionExpiresAt) {
   const started = Date.now();
   const keys = Array.from({length:MAX_SLOT},(_,i)=>[imageMetaKey(i+1),...Array.from({length:MAX_IMAGES},(_,j)=>imageKey(i+1,j+1))]).flat();
   keys.push(...Array.from({length:MAX_SLOT},(_,i)=>KEY_PREFIX+(i+1)));
@@ -281,7 +330,7 @@ async function imageSummary(res) {
     return {slot:i+1,count:entries.length,storedBytes:entries.reduce((n,e)=>n+e.storedBytes,0),entries};
   });
   for (const s of slots) s.entries.sort((a,b)=>a.index-b.index);
-  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY&&process.env.APP_PASSWORD),redisRoundTripMs:Date.now()-started,checkedAt:Date.now()});
+  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY&&process.env.APP_PASSWORD),redisRoundTripMs:Date.now()-started,checkedAt:Date.now(),sessionExpiresAt});
 }
 async function imageSlot(req, res, slot, body) {
   if (req.query?.index === 'all') {
@@ -328,21 +377,32 @@ async function imageSlot(req, res, slot, body) {
   const revision = revisionOf(raw);
   let current = null;
   if (raw != null) {
-    const record = JSON.parse(raw), validated = parseImage(record);
+    const record = unpackImage(raw), validated = parseImage(record);
     if (!validated || !meta) throw Error('Invalid saved image');
-    if (meta.expiresAt > Date.now()) current = {...validated,updatedAt:Number(record.updatedAt)||null,uploadId:typeof record.uploadId==='string'?record.uploadId:null,expiresAt:meta.expiresAt,syncToken:meta.token,storedBytes:Buffer.byteLength(raw,'utf8')};
+    if (meta.expiresAt > Date.now()) current = {...validated,updatedAt:Number(record.updatedAt)||null,uploadId:typeof record.uploadId==='string'?record.uploadId:null,expiresAt:meta.expiresAt,syncToken:meta.token,storedBytes:raw.length};
   }
   if (req.method === 'GET') return reply(res,200,{slot,index,image:current,revision:current?revision:MISSING_REVISION});
   if (revision !== body.revision) return reply(res,409,{error:'Screenshot changed on another device. Download your local selection before loading the latest version.'});
   const uploadId = typeof body?.uploadId === 'string' && /^[a-f0-9-]{36}$/.test(body.uploadId) ? body.uploadId : null;
   const updatedAt=Date.now(), expiresAt=updatedAt+IMAGE_TTL_MS;
   const record = image ? {...image,updatedAt,expiresAt,writeId:randomUUID(),uploadId} : null;
-  const nextRaw = record ? JSON.stringify(record) : '';
+  const nextRaw = record ? packImage(record) : null;
   const nextMeta = record ? JSON.stringify({token:record.writeId,expiresAt}) : '';
-  const changed = await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,'2',key,imageMetaKey(slot),raw==null?'empty':'present',raw??'',req.method==='DELETE'?'delete':'save',nextRaw,String(index),String(expiresAt),nextMeta]);
+  const stagingKey = IMAGE_PREFIX+'stage:'+randomUUID();
+  if(record)await stageImage(stagingKey,nextRaw);
+  let changed;
+  try {
+    const keys=record?[key,imageMetaKey(slot),stagingKey]:[key,imageMetaKey(slot)];
+    changed=await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,String(keys.length),...keys,raw==null?'empty':'present',raw?sha1(raw):'',req.method==='DELETE'?'delete':'save',nextRaw?sha1(nextRaw):'',String(index),String(expiresAt),nextMeta]);
+  } finally {
+    // On a failed/ambiguous commit, the unique staging key is safe to delete.
+    // If cleanup itself fails, the staging key has a two-minute TTL.
+    if(record&&Number(changed)!==1)try{await redisCommand(['DEL',stagingKey]);}catch{}
+  }
+  if(Number(changed)===-1)throw Error('Binary staging verification failed');
   if (Number(changed) !== 1) return reply(res,409,{error:'Another device changed this screenshot. Your local selection was not cleared.'});
   if (!record) return reply(res,200,{slot,index,deleted:true,revision:MISSING_REVISION});
-  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt,expiresAt,syncToken:record.writeId,storedBytes:Buffer.byteLength(nextRaw,'utf8')});
+  return reply(res,200,{slot,index,saved:true,revision:revisionOf(nextRaw),name:record.name,bytes:record.bytes,updatedAt,expiresAt,syncToken:record.writeId,storedBytes:nextRaw.length});
 }
 
 export default async function handler(req, res) {
@@ -376,10 +436,12 @@ export default async function handler(req, res) {
       setCookie(res, `${value}.${sign(value, requiredPassword)}`, SESSION_SECONDS);
       return reply(res, 200, { authenticated: true });
     }
-    if (!authenticated(req, requiredPassword)) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
+    const sessionExpiresAt=sessionExpiration(req,requiredPassword);
+    if (!sessionExpiresAt) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
+    if (req.query?.kind === 'file') return await handleFileVault(req,res,body,sessionExpiresAt,{redisCommand,stageImage,reply});
     if (req.query?.kind === 'summary') {
       if (req.method !== 'GET') return reply(res,405,{error:'Summary is read-only.'});
-      return await imageSummary(res);
+      return await imageSummary(res,sessionExpiresAt);
     }
     const slot = Number(req.query?.slot);
     if (!Number.isInteger(slot) || slot < 1 || slot > MAX_SLOT) return reply(res, 400, { error: `Select a slot from 1 to ${MAX_SLOT}.` });

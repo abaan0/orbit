@@ -4,7 +4,7 @@
   if (window !== window.top || document.getElementById('orbitViewPanel')) return;
   const shell = document.getElementById('workspaceShell');
   if (!shell) return;
-  const titles = {chat:'Copilot',vault:'Code Vault',screenshots:'Screenshot Vault',usage:'Health & usage'};
+  const titles = {chat:'Copilot',vault:'Code Vault',screenshots:'Screenshot Vault',files:'File Vault',usage:'Health & usage'};
   const paths = {vault:'/vault.html',screenshots:'/screenshots.html'};
   const lockedTitle = document.title;
   const frames = new Map();
@@ -21,6 +21,9 @@
     button.addEventListener('click', () => show(key)); nav.append(button); buttons.set(key,button);
   }
   panel.append(nav); shell.after(panel);
+  const filePanel = document.getElementById('orbitFileVault');
+  if (filePanel) panel.append(filePanel);
+  document.getElementById('openFileVault')?.addEventListener('click', () => show('files'));
   function route(anchor, base) {
     if (!anchor || anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return null;
     let url; try { url = new URL(anchor.getAttribute('href'),base); } catch { return null; }
@@ -71,11 +74,15 @@
   }
   function reset() {
     for (const frame of frames.values()) frame.remove(); frames.clear();
+    window.OrbitFileVault?.lockLocal();
+    if (filePanel) filePanel.hidden = true;
     current = 'chat'; panel.hidden = true; document.body.removeAttribute('data-orbit-view'); document.title = lockedTitle;
   }
   function show(view) {
     if (isLocked() || !Object.hasOwn(titles,view)) return;
     current = view;
+    if (filePanel) filePanel.hidden = view !== 'files';
+    if (view !== 'files') window.OrbitFileVault?.hide();
     for (const [key,button] of buttons) button.setAttribute('aria-pressed',String(key===view));
     document.title = titles[view] + ' | Orbit';
     if (view === 'chat') {
@@ -84,6 +91,11 @@
       document.getElementById('promptInput')?.focus(); return;
     }
     document.body.setAttribute('data-orbit-view',view); panel.hidden = false;
+    if (view === 'files') {
+      for (const frame of frames.values()) frame.hidden = true;
+      window.OrbitFileVault?.show();
+      return;
+    }
     const key = view === 'usage' ? 'screenshots' : view;
     const existing = frames.has(key); const frame = frames.get(key) || makeFrame(key);
     for (const [id,element] of frames) element.hidden = id !== key;
@@ -96,6 +108,7 @@
   // A manual Vault lock invalidates its shared cookie. Discard the inactive view's old UI.
   window.addEventListener('storage', event => {
     if (event.key !== 'orbit-vault-manually-locked-v1' || event.newValue !== '1') return;
+    window.OrbitFileVault?.lockLocal();
     const active = current === 'usage' ? 'screenshots' : current;
     for (const [key,frame] of frames) if (key !== active) {frame.remove();frames.delete(key);}
   });
