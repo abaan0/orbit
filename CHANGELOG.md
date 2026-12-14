@@ -1,3 +1,12 @@
+## v2.5.0
+
+- Keep the screenshot gallery and copy actions available across app switching; no automatic server refresh on foregrounding.
+- Preload only the next original after a successful copy, sharing in-flight downloads and retaining the bounded session-only cache.
+- Consistent full-width workspace navigation, plus a local Code Compare view with line numbers, ABAP highlighting and whitespace options.
+- File Vault no longer reloads merely because the app returns to the foreground; explicit reload still works.
+- No new backend configuration, storage keys, or paid services. Session expiry, per-image expiry, global lock and explicit reload are retained.
+- Remote changes are reconciled on manual reload or explicit workspace navigation; app switching alone does not fetch them.
+
 ## v2.4.0
 
 - Optional Gemini, one shared signed session and global browser lock.

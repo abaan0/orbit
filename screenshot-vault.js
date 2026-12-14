@@ -2,13 +2,13 @@
 'use strict';
 const $=id=>document.getElementById(id), lockKey='orbit-vault-manually-locked-v1';
 const MAX=10, maxBytes=2500000;
-let lastCheck=0, summary=null, refreshPending=false;
+let lastCheck=0, summary=null;
 let slot=1, saved=new Map(), pending=[], busy=false, unlocked=false, ready=false, viewerImage=null;
 // Session-only LRU cache. Count data URLs as two bytes per character, plus
 // a small allowance for metadata. The active gallery/pending files and decoded
 // image surfaces are separate from this cache's conservative 32 MiB budget.
 const CACHE_LIMIT=32*1024*1024;
-const imageCache=new Map();let cacheBytes=0,expiryTimer=null,sessionEpoch=0,sessionDeadline=0;
+const imageCache=new Map(),inFlightOriginals=new Map();let cacheBytes=0,expiryTimer=null,sessionEpoch=0,sessionDeadline=0;
 const cacheKey=(target,index)=>target+':'+index;
 function cacheDrop(key){const entry=imageCache.get(key);if(entry){cacheBytes-=entry.cost;imageCache.delete(key);}}
 function cacheClear(){imageCache.clear();cacheBytes=0;if(expiryTimer!==null){clearTimeout(expiryTimer);expiryTimer=null;}}
@@ -42,7 +42,7 @@ function scheduleExpiry(){
    cachePrune();pruneExpired();scheduleExpiry();
  },Math.max(1,Math.min(...times)-Date.now()));
 }
-function clearSessionImages(){sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();cacheClear();summary=null;closeViewer();}
+function clearSessionImages(){sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
 const validRevision=r=>typeof r==='string'&&(r==='empty'||/^[a-f0-9]{64}$/.test(r));
 function status(message,type='') {
   $('status').textContent=message; $('status').className=type;
@@ -67,7 +67,7 @@ function paint(){
   $('lock').disabled=busy||!unlocked;$('unlock').disabled=busy;$('password').disabled=busy;
   if(!unlocked)closeViewer();
 }
-function working(v){busy=v;paint(); if(!v&&refreshPending){refreshPending=false;resumeRefresh();}}
+function working(v){busy=v;paint();}
 const validToken=t=>typeof t==='string'&&/^[a-f0-9-]{36,64}$/.test(t);
 const expired=image=>Number.isSafeInteger(image?.expiresAt)&&image.expiresAt<=Date.now();
 function pruneExpired(){
@@ -76,7 +76,7 @@ function pruneExpired(){
   if(changed&&unlocked){updateCount(slot,localEntries());paint();}
   return changed;
 }
-function usable(image){if(!image||!unlocked||busy)return false;if(expired(image)){pruneExpired();status('This screenshot expired after 24 hours.','bad');return false;}return true;}
+function usable(image){if(sessionDeadline&&sessionDeadline<=Date.now()){clearSessionImages();window.OrbitSession.localLock();return false;}if(!image||!unlocked||busy)return false;if(expired(image)){pruneExpired();status('This screenshot expired after 24 hours.','bad');return false;}return true;}
 function syncLabel(text){$('syncState').textContent=text;}
 function paintUsage(){
   const info=unlocked?summary:null;
@@ -143,6 +143,13 @@ async function fetchSlot(target,previous=new Map()){
 }
 async function originalFor(image){
   if(image.data)return image;
+  // One request per screenshot revision, even when the next tap overlaps prefetch.
+  const key=cacheKey(image.target,image.index)+':'+image.syncToken;
+  if(inFlightOriginals.has(key))return inFlightOriginals.get(key);
+  const job=fetchOriginal(image);inFlightOriginals.set(key,job);
+  try{return await job;}finally{if(inFlightOriginals.get(key)===job)inFlightOriginals.delete(key);}
+}
+async function fetchOriginal(image){
   const target=image.target,index=image.index,epoch=sessionEpoch;
   const cached=cacheGet(target,{index,token:image.syncToken,expiresAt:image.expiresAt});if(cached)return cached;
   const d=await request('GET',null,target,index);
@@ -154,11 +161,29 @@ function makeThumbnail(img){
 }
 // Event-driven refresh only. No setInterval, background polling, or retry timer.
 function resumeRefresh(){
+ // Switching apps is not a request to refresh the vault. Keep the existing
+ // gallery and buttons usable; expiry and lock still apply on every resume.
+ if(document.visibilityState!=='visible')return;
  if(sessionDeadline&&sessionDeadline<=Date.now()){clearSessionImages();window.OrbitSession.localLock();return;}
- if(document.visibilityState!=='visible'||!unlocked||!ready||pending.length||viewerImage)return;
- if(busy){refreshPending=true;return;}
- if(Date.now()-lastCheck<2000)return;
- load(slot);
+ if(unlocked){pruneExpired();scheduleExpiry();}
+}
+function refreshOnWorkspaceOpen(){
+ resumeRefresh();
+ if(document.visibilityState!=='visible'||!unlocked||!ready||busy||pending.length||viewerImage)return;
+ if(Date.now()-lastCheck>=10000)void load(slot);
+}
+// Prefetch only the next saved screenshot after a successful copy. No polling,
+// no disk storage and no bulk download; the existing bounded LRU owns it.
+function prepareNext(image){
+ if(!unlocked||busy||expired(image)||image.target!==slot||document.visibilityState!=='visible')return;
+ if(sessionDeadline&&sessionDeadline<=Date.now())return;
+ const next=[...saved].sort((a,b)=>a[0]-b[0]).find(([index,item])=>index>image.index&&!expired(item));
+ if(!next)return;
+ const candidate=next[1];
+ if(cacheGet(slot,{index:next[0],token:candidate.syncToken,expiresAt:candidate.expiresAt}))return;
+ // Failure here should not block the current copy; an unauthorized response
+ // must still lock the workspace immediately.
+ originalFor(candidate).catch(e=>{if(e.status===401&&unlocked)fail(e);});
 }
 
 async function load(target=slot){
@@ -267,8 +292,8 @@ function displayOriginal(image,title){viewerImage={image,title};$('viewerTitle')
 async function openImage(image,title){if(!usable(image))return;const epoch=sessionEpoch;working(true);try{status('Loading original…');const full=await originalFor(image);if(epoch!==sessionEpoch||!unlocked||expired(full))return;displayOriginal(full,title);status('Original ready.');}catch(e){fail(e);}finally{working(false);}}
 async function copyImage(image,title){
   if(!usable(image))return;const epoch=sessionEpoch;
-  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(full=>{if(epoch!==sessionEpoch||!unlocked)throw Error('Vault locked');return pngBlob(imageFile(full));});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);status(title+' copied. Switch apps and paste.','good');}
-  catch{if(unlocked&&!busy){await openImage(image,title);status('Direct copy unavailable. Try Copy or Share in the viewer.','bad');}}
+  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(async full=>{if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');const png=await pngBlob(imageFile(full));if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');return png;});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);if(epoch===sessionEpoch&&unlocked){status(title+' copied. Switch apps and paste.','good');prepareNext(image);}}
+  catch(e){if(e.status===401){fail(e);return;}if(epoch===sessionEpoch&&unlocked&&!busy&&!expired(image)){await openImage(image,title);if(epoch===sessionEpoch&&unlocked)status('Direct copy unavailable. Try Copy or Share in the viewer.','bad');}}
 }
 async function shareImage(image,title){
   if(!usable(image))return;
@@ -288,9 +313,10 @@ $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{i
 $('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title);};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title);};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image);};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});
 $('preview').ondragover=e=>{e.preventDefault();if(unlocked&&!busy)$('preview').classList.add('drag');};$('preview').ondragleave=()=>$('preview').classList.remove('drag');$('preview').ondrop=e=>{e.preventDefault();$('preview').classList.remove('drag');select([...(e.dataTransfer?.files||[])]);};
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){pruneExpired();resumeRefresh();}});
-window.addEventListener('pageshow',e=>{if(e.persisted){pruneExpired();scheduleExpiry();resumeRefresh();}});
+document.addEventListener('visibilitychange',resumeRefresh);
+document.addEventListener('orbit:workspace-open',refreshOnWorkspaceOpen);
+window.addEventListener('pageshow',e=>{if(e.persisted)resumeRefresh();});
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1'){clearSessionImages();paint();status('Vault locked. Pending screenshots retained in this tab.');}});
-window.addEventListener('pagehide',()=>{cacheClear();});
+window.addEventListener('pagehide',e=>{if(!e.persisted){sessionEpoch++;inFlightOriginals.clear();cacheClear();}});
 window.addEventListener('beforeunload',e=>{if(pending.length||busy){e.preventDefault();e.returnValue='';}});paint();start();
 })();

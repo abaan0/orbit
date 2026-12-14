@@ -49,7 +49,7 @@ $('fvSave').addEventListener('click',e=>{if(!prepared||!unlocked||deadline<=Date
 $('fvShare').onclick=async()=>{if(!prepared||!unlocked||deadline<=Date.now()||prepared.entry.expiresAt<=Date.now()){expire();return;}try{await navigator.share({files:[prepared.file],title:prepared.entry.name});}catch(e){if(e.name!=='AbortError')status('Sharing is unavailable. Use Save file.',true);}};
 $('fvDrop').ondragover=e=>{e.preventDefault();if(unlocked&&!busy)$('fvDrop').classList.add('drag');};$('fvDrop').ondragleave=()=>$('fvDrop').classList.remove('drag');$('fvDrop').ondrop=e=>{e.preventDefault();$('fvDrop').classList.remove('drag');select(e.dataTransfer?.files?.[0]);};
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1')localLock();});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&visible){expire();if(unlocked&&!busy&&!selected)load();}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&visible)expire();});
 window.OrbitFileVault={show(){visible=true;if(sessionStorage.getItem(lockKey)==='1'){localLock();return;}expire();load(true);},hide(){visible=false;closePrepared();},lockLocal:localLock,hasPending:()=>!!selected||busy};
 paint();
 })();

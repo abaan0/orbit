@@ -4,7 +4,7 @@
   if (window !== window.top || document.getElementById('orbitViewPanel')) return;
   const shell = document.getElementById('workspaceShell');
   if (!shell) return;
-  const titles = {chat:'Copilot',vault:'Code Vault',screenshots:'Screenshot Vault',files:'File Vault',usage:'Health & usage'};
+  const titles = {chat:'Copilot',vault:'Code Vault',screenshots:'Screenshot Vault',files:'File Vault',compare:'Code Compare',usage:'Health & usage'};
   const paths = {vault:'/vault.html',screenshots:'/screenshots.html'};
   const lockedTitle = document.title;
   const frames = new Map();
@@ -24,6 +24,9 @@
   panel.append(nav); shell.after(panel);
   const filePanel = document.getElementById('orbitFileVault');
   if (filePanel) panel.append(filePanel);
+  const comparePanel = document.getElementById('orbitCodeCompare');
+  if (comparePanel) panel.append(comparePanel);
+  document.getElementById('openCodeCompare')?.addEventListener('click', () => show('compare'));
   document.getElementById('openFileVault')?.addEventListener('click', () => show('files'));
   function route(anchor, base) {
     if (!anchor || anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return null;
@@ -49,7 +52,7 @@
       else if (view === 'screenshots' && frame.dataset.lastView === 'usage') frame.contentWindow.scrollTo(0,0);
       frame.dataset.lastView = view;
       // Preserve existing dirty-draft/pending-image checks in each page's refresh handler.
-      if (resumed) doc.dispatchEvent(new Event('visibilitychange'));
+      if (resumed) doc.dispatchEvent(new Event(view==='screenshots'||view==='usage'?'orbit:workspace-open':'visibilitychange'));
     } catch { /* Existing page remains accessible via its ordinary URL if embedding fails. */ }
   }
   function makeFrame(key) {
@@ -77,12 +80,15 @@
     for (const frame of frames.values()) frame.remove(); frames.clear();
     window.OrbitFileVault?.lockLocal();
     if (filePanel) filePanel.hidden = true;
+    if (comparePanel) comparePanel.hidden = true;
+    window.OrbitCodeCompare?.clear();
     current = 'chat'; panel.hidden = true; document.body.removeAttribute('data-orbit-view'); document.title = lockedTitle;
   }
   function show(view) {
     if (isLocked() || !Object.hasOwn(titles,view)) return;
     current = view;
     if (filePanel) filePanel.hidden = view !== 'files';
+    if (comparePanel) comparePanel.hidden = view !== 'compare';
     if (view !== 'files') window.OrbitFileVault?.hide();
     for (const [key,button] of buttons) button.setAttribute('aria-pressed',String(key===view));
     document.title = titles[view] + ' | Orbit';
@@ -97,6 +103,10 @@
       window.OrbitFileVault?.show();
       return;
     }
+    if (view === 'compare') {
+      for (const frame of frames.values()) frame.hidden = true;
+      return;
+    }
     const key = view === 'usage' ? 'screenshots' : view;
     const existing = frames.has(key); const frame = frames.get(key) || makeFrame(key);
     for (const [id,element] of frames) element.hidden = id !== key;
@@ -106,6 +116,6 @@
   document.addEventListener('click', e => intercept(e,document.baseURI));
   new MutationObserver(() => { if (isLocked()) reset(); else if (current === 'chat') document.title = 'Copilot | Orbit'; })
     .observe(document.body,{attributes:true,attributeFilter:['data-locked']});
-  window.OrbitWorkspaceHasPending=()=>Boolean(window.OrbitFileVault?.hasPending?.()||[...frames.values()].some(f=>{try{return f.contentWindow?.OrbitHasPending?.();}catch{return true;}}));
+  window.OrbitWorkspaceHasPending=()=>Boolean(window.OrbitCodeCompare?.hasPending?.()||window.OrbitFileVault?.hasPending?.()||[...frames.values()].some(f=>{try{return f.contentWindow?.OrbitHasPending?.();}catch{return true;}}));
   if (!isLocked()) document.title = 'Copilot | Orbit';
 })();

@@ -24,3 +24,9 @@ body[data-locked]{background:#151922;min-height:100dvh}
 .orbit-public .auth-panel{background:#fff;border:1px solid #dce2eb;color:#182333;box-shadow:0 12px 36px #1d30430b;border-radius:16px;max-width:420px}
 .orbit-public .auth-panel h2{color:#182333;margin-top:0;font-size:25px}.orbit-public .auth-panel p,.orbit-public .auth-panel small{color:#59677a}.orbit-public .auth-panel label{color:#435267}.orbit-public .auth-panel input{background:#f7f8fa;color:#182333;border:1px solid #c5cfdb}.orbit-public .auth-panel input::placeholder{color:#64748b}.orbit-public .auth-submit{background:#254b82;color:#fff;border:0}.orbit-public .auth-panel .auth-error{color:#b42318}.orbit-public-footer{border-top:1px solid #dce2eb}
 @media(max-width:700px){.orbit-public-main{grid-template-columns:1fr;gap:20px;padding:30px 0}.orbit-public .auth-panel{margin:0;max-width:none}.orbit-public-intro h1{font-size:clamp(36px,10vw,52px)}.orbit-public-footer{margin-top:12px}.orbit-public-intro p{font-size:15px}}
+
+/* v2.5: all workspace tools use the same full-width sidebar rows. */
+.orbit-sidebar-links{display:flex;flex-direction:column;gap:7px;margin:8px 0 0;flex:none}
+.sidebar .orbit-side-link{box-sizing:border-box;display:flex;align-items:center;justify-content:flex-start;gap:10px;text-align:left;text-decoration:none;width:calc(100% - 8px);margin:0 4px;min-height:40px;padding:10px 12px;color:#efefef;background:#292929;border:1px solid transparent;border-radius:9px;font-weight:600;font-size:13px;line-height:1.4;cursor:pointer}
+.sidebar .orbit-side-link svg{flex:none}.sidebar .orbit-side-link:hover{background:#343434}.sidebar .orbit-side-link:focus-visible{outline:2px solid #9fb5ff;outline-offset:2px}
+@media(max-width:640px){.orbit-sidebar-links{gap:6px}.sidebar .orbit-side-link{min-height:44px;font-size:14px}}
