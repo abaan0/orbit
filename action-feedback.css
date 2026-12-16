@@ -1,0 +1,10 @@
+/* Feedback complements existing status text; no essential information depends on animation/color. */
+button[data-feedback="success"],a[data-feedback="success"]{background:#183c2b!important;border-color:#57bc85!important;color:#c5f8d8!important}
+button[data-feedback="error"],a[data-feedback="error"]{background:#462729!important;border-color:#db8585!important;color:#ffd9d9!important}
+button[data-feedback="pending"],a[data-feedback="pending"]{background:#333c51!important;border-color:#8298d1!important;color:#e5ecff!important}
+button[data-feedback]:disabled{opacity:1!important}
+.orbit-action-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:max(20px,calc(env(safe-area-inset-bottom) + 12px));z-index:9999;max-width:calc(100% - 32px);width:max-content;box-sizing:border-box;padding:12px 18px;border-radius:12px;background:#183c2b;color:#e4ffed;border:1px solid #57bc85;box-shadow:0 8px 28px #0005;font:600 14px/1.5 system-ui,sans-serif;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+.orbit-action-toast[data-feedback="error"]{background:#462729;border-color:#db8585;color:#ffe4e4}
+.orbit-action-toast[data-feedback="pending"]{background:#30394e;border-color:#8298d1;color:#edf1ff}
+.orbit-action-toast[hidden]{display:none!important}
+@media(prefers-reduced-motion:no-preference){button[data-feedback],a[data-feedback]{transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}}

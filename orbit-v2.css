@@ -30,3 +30,9 @@ body[data-locked]{background:#151922;min-height:100dvh}
 .sidebar .orbit-side-link{box-sizing:border-box;display:flex;align-items:center;justify-content:flex-start;gap:10px;text-align:left;text-decoration:none;width:calc(100% - 8px);margin:0 4px;min-height:40px;padding:10px 12px;color:#efefef;background:#292929;border:1px solid transparent;border-radius:9px;font-weight:600;font-size:13px;line-height:1.4;cursor:pointer}
 .sidebar .orbit-side-link svg{flex:none}.sidebar .orbit-side-link:hover{background:#343434}.sidebar .orbit-side-link:focus-visible{outline:2px solid #9fb5ff;outline-offset:2px}
 @media(max-width:640px){.orbit-sidebar-links{gap:6px}.sidebar .orbit-side-link{min-height:44px;font-size:14px}}
+
+/* v2.7: simplified private-preview card and explicit access-code reveal. */
+.orbit-access-field{display:flex;position:relative;align-items:stretch;gap:0;margin:0 0 16px}
+.orbit-public .orbit-access-field input{margin:0;min-width:0;padding-right:76px;min-height:49px}
+.orbit-access-field button{position:absolute;right:6px;top:6px;bottom:6px;min-width:60px;padding:6px 9px;border:1px solid #ccd5e2;border-radius:8px;background:#fff;color:#254b82;cursor:pointer;font:600 13px system-ui}
+.orbit-access-field button:focus-visible{outline:2px solid #476daa;outline-offset:2px}

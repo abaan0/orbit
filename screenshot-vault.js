@@ -2,7 +2,11 @@
 'use strict';
 const $=id=>document.getElementById(id), lockKey='orbit-vault-manually-locked-v1';
 const MAX=10, maxBytes=2500000;
+const feedback=()=>typeof window!=='undefined'?window.OrbitFeedback:undefined;
+const copying=new WeakSet();
 let lastCheck=0, summary=null;
+let labelsAttached=false;
+function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('screenshots');}}
 let slot=1, saved=new Map(), pending=[], busy=false, unlocked=false, ready=false, viewerImage=null;
 // Session-only LRU cache. Count data URLs as two bytes per character, plus
 // a small allowance for metadata. The active gallery/pending files and decoded
@@ -115,9 +119,9 @@ function tile(image,index,isPending){
   const heading=document.createElement('h3');heading.textContent=title;
   const meta=document.createElement('p');meta.textContent=(image.name||'Saved screenshot')+(image.bytes?' · '+Math.ceil(image.bytes/1000)+' KB':'')+(isPending?' · Not uploaded':image.expiresAt?' · Expires '+new Date(image.expiresAt).toLocaleString():'');
   const button=(label,fn,cls='')=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.className=cls;b.disabled=busy;b.onclick=fn;return b;};
-  const copy=button(isPending?'Copy pending '+(index+1):'Copy screenshot '+index,()=>copyImage(image,title),'action-copy copy');
+  const copy=button(isPending?'Copy pending '+(index+1):'Copy screenshot '+index,()=>copyImage(image,title,copy),'action-copy copy');
   const actions=document.createElement('div');actions.className='actions';
-  actions.append(button('Open',()=>openImage(image,title),'action-open'),button('Share',()=>shareImage(image,title),'action-share'),button('Download',()=>download(image),'action-download'),button(isPending?'Discard':'Delete',()=>isPending?discardOne(image):remove(index,image),isPending?'action-discard':'action-delete'));
+  actions.append(button('Open',()=>openImage(image,title),'action-open'),button('Share',(event)=>shareImage(image,title,event.currentTarget),'action-share'),button('Download',(event)=>download(image,event.currentTarget),'action-download'),button(isPending?'Discard':'Delete',()=>isPending?discardOne(image):remove(index,image),isPending?'action-discard':'action-delete'));
   el.append(img,heading,meta,copy,actions);$('gallery').append(el);
 }
 async function request(method,body=null,target=slot,index=1){
@@ -186,11 +190,11 @@ function prepareNext(image){
  originalFor(candidate).catch(e=>{if(e.status===401&&unlocked)fail(e);});
 }
 
-async function load(target=slot){
+async function load(target=slot,manual=false){
   if(busy||!unlocked)return;
   const switching=target!==slot;
   if(switching&&pending.length&&!confirm('Discard pending screenshots if the other slot loads successfully?'))return;
-  const epoch=sessionEpoch;working(true);status('Loading slot '+target+'…');
+  const epoch=sessionEpoch;working(true);status('Loading slot '+target+'…');if(manual){feedback()?.label($('reload'),'Loading…','pending',0);window.OrbitPreferences?.refreshSlotLabels().catch(()=>{});}
   try{
     const nextSummary=await fetchSummary();
     if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');
@@ -206,19 +210,19 @@ async function load(target=slot){
       pending=pending.filter(p=>!(p.attempted&&next.get(p.attempted)?.uploadId===p.uploadId));
       for(const p of pending)p.attempted=null;
     }
-    slot=target;saved=next;scheduleExpiry();updateCount(slot,localEntries());ready=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded. '+saved.size+' saved screenshot(s).','good');
-  }catch(e){if(summary)summary.stale=true;fail(e);}finally{working(false);}
+    slot=target;saved=next;scheduleExpiry();updateCount(slot,localEntries());ready=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded. '+saved.size+' saved screenshot(s).','good');if(manual)feedback()?.done($('reload'),'✓ Updated','Screenshot list refreshed.');
+  }catch(e){if(summary)summary.stale=true;fail(e);if(manual&&e.status!==401)feedback()?.done($('reload'),'Retry',e.message,'error');}finally{working(false);}
 }
 async function login(password){
   if(!password||busy)return;working(true);
-  try{await window.OrbitSession.login(password);sessionStorage.removeItem(lockKey);unlocked=true;$('password').value='';ready=false;}
+  try{await window.OrbitSession.login(password);attachLabels();sessionStorage.removeItem(lockKey);unlocked=true;$('password').value='';ready=false;}
   catch(e){unlocked=false;status(e.message,'bad');}finally{$('password').value='';working(false);}
   if(unlocked)await load();
 }
 async function start(){
   if(sessionStorage.getItem(lockKey)==='1'){status('Unlock to access screenshots.');paint();return;}
   const epoch=sessionEpoch;working(true);let unauthorized=false;
-  try{await window.OrbitSession.check();const nextSummary=await fetchSummary();if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');cacheReconcile(nextSummary);const next=await fetchSlot(slot,new Map(),nextSummary.slots[slot-1].entries);if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');saved=next;summary=nextSummary;sessionDeadline=nextSummary.deadline;scheduleExpiry();updateCount(slot,localEntries());ready=true;unlocked=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded.','good');}
+  try{await window.OrbitSession.check();attachLabels();const nextSummary=await fetchSummary();if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');cacheReconcile(nextSummary);const next=await fetchSlot(slot,new Map(),nextSummary.slots[slot-1].entries);if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');saved=next;summary=nextSummary;sessionDeadline=nextSummary.deadline;scheduleExpiry();updateCount(slot,localEntries());ready=true;unlocked=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded.','good');}
   catch(e){unauthorized=e.status===401;status(unauthorized?'Unlock to access screenshots.':e.message,unauthorized?'':'bad');}finally{working(false);}
 
 }
@@ -228,11 +232,11 @@ async function select(files){
   try{for(const file of files){
     if(saved.size+pending.length>=MAX||!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>maxBytes){skipped++;continue;}
     try{const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Read failed'));r.readAsDataURL(file);});const img=new Image();img.src=data;await img.decode();pending.push({name:file.name||'screenshot.png',data,thumbnail:makeThumbnail(img),bytes:file.size,attempted:null,uploadId:crypto.randomUUID()});added++;}catch{skipped++;}
-  }status(added+' added. '+(skipped?skipped+' skipped (format, size or slot limit). ':'')+'Press Upload all when ready.',skipped?'bad':'good');}finally{working(false);}
+  }status(added+' added. '+(skipped?skipped+' skipped (format, size or slot limit). ':'')+'Press Upload all when ready.',skipped?'bad':'good');if(added||skipped)feedback()?.notify(added+' added'+(skipped?' · '+skipped+' skipped':'')+'.',skipped?'error':'success');}finally{working(false);}
 }
 async function upload(){
   if(busy||!unlocked||!ready||!pending.length)return;pruneExpired();
-  const epoch=sessionEpoch;working(true);let count=0;
+  const epoch=sessionEpoch;working(true);let count=0;feedback()?.label($('upload'),'Uploading…','pending',0);
   try{while(pending.length){
     const p=pending[0];const index=Array.from({length:MAX},(_,i)=>i+1).find(i=>!saved.has(i));
     if(!index)throw Error('Slot is full. Pending images retained.');
@@ -241,13 +245,13 @@ async function upload(){
     if(d.slot!==slot||d.index!==index||d.saved!==true||!validRevision(d.revision)||d.revision==='empty'||typeof d.name!=='string'||d.bytes!==p.bytes||!Number.isSafeInteger(d.storedBytes)||d.storedBytes<1||!validToken(d.syncToken)||!Number.isSafeInteger(d.expiresAt))throw Error('Upload outcome unknown. Load latest before retrying.');
     if(epoch!==sessionEpoch)throw Error('Vault locked while uploading. Load latest after unlocking.');
     const full={...p,name:d.name,bytes:d.bytes,revision:d.revision,updatedAt:d.updatedAt,expiresAt:d.expiresAt,syncToken:d.syncToken,storedBytes:d.storedBytes};cachePut(slot,index,full);const {data,...preview}=full;saved.set(index,{...preview,index,target:slot});scheduleExpiry();pending.shift();count++;updateCount(slot,localEntries());setSummaryDirty();
-  }status(count+' uploaded. Open the same slot on your phone.','good');}
-  catch(e){ready=false;fail(e);if(e.status!==401)status(count+' uploaded. '+e.message+' Load latest to reconcile before retrying.','bad');}finally{working(false);}
+  }status(count+' uploaded. Open the same slot on your phone.','good');feedback()?.done($('upload'),'✓ Uploaded',count+' screenshot'+(count===1?'':'s')+' uploaded.');}
+  catch(e){ready=false;fail(e);if(e.status!==401){status(count+' uploaded. '+e.message+' Load latest to reconcile before retrying.','bad');feedback()?.done($('upload'),'Retry upload',count+' uploaded. Load latest before retrying.','error');}}finally{working(false);}
 }
 function discardOne(image){if(busy)return;pending=pending.filter(p=>p!==image);paint();status('Pending screenshot discarded.');}
 async function remove(index,image){
   if(busy||!unlocked||!ready||!confirm('Permanently delete Screenshot '+index+'?'))return;
-  working(true);try{const full=image.revision?image:await originalFor(image);const d=await request('DELETE',{revision:full.revision},slot,index);if(d.slot!==slot||d.index!==index||d.deleted!==true||d.revision!=='empty')throw Error('Delete outcome unknown. Reload first.');saved.delete(index);cacheDrop(cacheKey(slot,index));scheduleExpiry();updateCount(slot,localEntries());setSummaryDirty();closeViewer();status('Screenshot '+index+' deleted.','good');}catch(e){ready=false;fail(e);}finally{working(false);}
+  working(true);try{const full=image.revision?image:await originalFor(image);const d=await request('DELETE',{revision:full.revision},slot,index);if(d.slot!==slot||d.index!==index||d.deleted!==true||d.revision!=='empty')throw Error('Delete outcome unknown. Reload first.');saved.delete(index);cacheDrop(cacheKey(slot,index));scheduleExpiry();updateCount(slot,localEntries());setSummaryDirty();closeViewer();status('Screenshot '+index+' deleted.','good');feedback()?.notify('Screenshot deleted.');}catch(e){ready=false;fail(e);if(e.status!==401)feedback()?.notify(e.message,'error');}finally{working(false);}
 }
 async function removeAll(){
   if(busy||!unlocked||!ready)return;
@@ -261,8 +265,8 @@ async function removeAll(){
     const d=await request('DELETE',{entries},target,'all');
     if(d.slot!==target||d.deleted!==true||d.count!==count)throw Error('Bulk deletion outcome unknown. Load latest before retrying.');
     saved.clear();for(const key of imageCache.keys())if(key.startsWith(slot+':'))cacheDrop(key);scheduleExpiry();updateCount(slot,[]);setSummaryDirty();closeViewer();
-    status(`Slot ${target}: deleted ${count} screenshot(s).`,'good');
-  }catch(e){ready=false;fail(e);if(e.status!==401)status(e.message+' Load latest before retrying.','bad');}
+    status(`Slot ${target}: deleted ${count} screenshot(s).`,'good');feedback()?.notify(count+' screenshots deleted.');
+  }catch(e){ready=false;fail(e);if(e.status!==401){status(e.message+' Load latest before retrying.','bad');feedback()?.notify('Delete failed. Load latest before retrying.','error');}}
   finally{working(false);}
 }
 function imageFile(image) {
@@ -290,27 +294,29 @@ function pngBlob(file) {
 function closeViewer(){const d=$('viewer');if(d.open)d.close();$('viewerImage').removeAttribute('src');$('viewerStatus').textContent='';viewerImage=null;}
 function displayOriginal(image,title){viewerImage={image,title};$('viewerTitle').textContent=title;$('viewerImage').src=image.data;$('viewerStatus').textContent='';if(!$('viewer').open)$('viewer').showModal();}
 async function openImage(image,title){if(!usable(image))return;const epoch=sessionEpoch;working(true);try{status('Loading original…');const full=await originalFor(image);if(epoch!==sessionEpoch||!unlocked||expired(full))return;displayOriginal(full,title);status('Original ready.');}catch(e){fail(e);}finally{working(false);}}
-async function copyImage(image,title){
-  if(!usable(image))return;const epoch=sessionEpoch;
-  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(async full=>{if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');const png=await pngBlob(imageFile(full));if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');return png;});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);if(epoch===sessionEpoch&&unlocked){status(title+' copied. Switch apps and paste.','good');prepareNext(image);}}
-  catch(e){if(e.status===401){fail(e);return;}if(epoch===sessionEpoch&&unlocked&&!busy&&!expired(image)){await openImage(image,title);if(epoch===sessionEpoch&&unlocked)status('Direct copy unavailable. Try Copy or Share in the viewer.','bad');}}
+async function copyImage(image,title,button){
+  if(!usable(image)||copying.has(image))return;const epoch=sessionEpoch;copying.add(image);
+  if(button)button.disabled=true;feedback()?.label(button,'Copying…','pending',0);
+  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(async full=>{if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');const png=await pngBlob(imageFile(full));if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');return png;});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);if(epoch===sessionEpoch&&unlocked){status(title+' copied. Switch apps and paste.','good');feedback()?.done(button,'✓ Copied','Screenshot copied.');prepareNext(image);}}
+  catch(e){if(e.status===401){fail(e);return;}if(epoch===sessionEpoch&&unlocked&&!busy&&!expired(image)){await openImage(image,title);if(epoch===sessionEpoch&&unlocked){status('Direct copy unavailable. Try Copy or Share in the viewer.','bad');feedback()?.done(button,'Copy again','Direct copy unavailable. Try Copy or Share in the viewer.','error');}}}
+  finally{copying.delete(image);if(button&&epoch===sessionEpoch&&unlocked)button.disabled=busy;}
 }
-async function shareImage(image,title){
+async function shareImage(image,title,button){
   if(!usable(image))return;
   // Safari requires a fresh gesture for the native share sheet after an async fetch.
   const cached=image.data?image:cacheGet(image.target,{index:image.index,token:image.syncToken,expiresAt:image.expiresAt});
-  if(!cached){await openImage(image,title);if(viewerImage)status('Original ready. Tap Share again.');return;}
-  try{const data={files:[imageFile(cached)]};if(typeof navigator.share==='function'&&navigator.canShare?.(data)){await navigator.share(data);status('Share sheet completed.','good');}else{displayOriginal(cached,title);status('Sharing unavailable here. Touch and hold or use Copy.');}}
-  catch(e){if(e.name!=='AbortError'){displayOriginal(cached,title);status('Could not share. Try Copy image.','bad');}}
+  if(!cached){await openImage(image,title);if(viewerImage){status('Original ready. Tap Share again.');feedback()?.notify('Original ready. Tap Share in the viewer.');}return;}
+  try{const data={files:[imageFile(cached)]};if(typeof navigator.share==='function'&&navigator.canShare?.(data)){await navigator.share(data);status('Share sheet completed.','good');feedback()?.done(button,'✓ Shared','Share sheet completed.');}else{displayOriginal(cached,title);status('Sharing unavailable here. Touch and hold or use Copy.');feedback()?.notify('Sharing unavailable. Try Copy.','error');}}
+  catch(e){if(e.name!=='AbortError'){displayOriginal(cached,title);status('Could not share. Try Copy image.','bad');feedback()?.notify('Could not share. Try Copy image.','error');}}
 }
-async function download(image){if(!usable(image))return;const cached=image.data?image:cacheGet(image.target,{index:image.index,token:image.syncToken,expiresAt:image.expiresAt});if(!cached){await openImage(image,'Screenshot');if(viewerImage)status('Original ready. Tap Download again.');return;}try{const url=URL.createObjectURL(imageFile(cached)),a=document.createElement('a');a.href=url;a.download=cached.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);status('Download requested.','good');}catch{status('Download failed.','bad');}}
+async function download(image,button){if(!usable(image))return;const cached=image.data?image:cacheGet(image.target,{index:image.index,token:image.syncToken,expiresAt:image.expiresAt});if(!cached){await openImage(image,'Screenshot');if(viewerImage){status('Original ready. Tap Download again.');feedback()?.notify('Original ready. Tap Download in the viewer.');}return;}try{const url=URL.createObjectURL(imageFile(cached)),a=document.createElement('a');a.href=url;a.download=cached.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);status('Download requested.','good');feedback()?.done(button,'✓ Requested','Download requested.');}catch{status('Download failed.','bad');feedback()?.done(button,'Try again','Download failed.','error');}}
 function lock(){return window.OrbitSession.lock();}
-if(typeof window!=='undefined'){window.OrbitHasPending=()=>pending.length>0||busy;window.OrbitClearLocal=()=>{clearSessionImages();pending=[];paint();};}
+if(typeof window!=='undefined'){window.OrbitHasPending=()=>pending.length>0||busy;window.OrbitClearLocal=()=>{clearSessionImages();pending=[];feedback()?.reset();paint();};}
 $('login').onsubmit=e=>{e.preventDefault();login($('password').value);};
 for(const b of document.querySelectorAll('[data-slot]'))b.onclick=()=>{if(Number(b.dataset.slot)!==slot||!ready)load(Number(b.dataset.slot));};
-$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('reload').onclick=()=>load();$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
+$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('reload').onclick=()=>load(slot,true);$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
 $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{if(!$('viewer').open){$('viewerImage').removeAttribute('src');viewerImage=null;}});
-$('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title);};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title);};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image);};
+$('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title,$('viewerCopy'));};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title,$('viewerShare'));};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image,$('viewerDownload'));};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});
 $('preview').ondragover=e=>{e.preventDefault();if(unlocked&&!busy)$('preview').classList.add('drag');};$('preview').ondragleave=()=>$('preview').classList.remove('drag');$('preview').ondrop=e=>{e.preventDefault();$('preview').classList.remove('drag');select([...(e.dataTransfer?.files||[])]);};
 document.addEventListener('visibilitychange',resumeRefresh);

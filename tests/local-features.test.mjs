@@ -28,19 +28,19 @@ test('workspace is hidden by default and history loads only after verified login
   assert.match(html,/<body data-locked>/);assert.match(html,/id="workspaceShell" inert hidden/);
   assert.match(html,/type="password" autocomplete="current-password"/);
   assert.match(css,/body\[data-locked\] #workspaceShell/);
-  assert.match(js,/await window\.OrbitSession\.login\(val\);unlockWorkspace\(session\)/);
-  assert.match(js,/await window\.OrbitSession\.check\(\);unlockWorkspace\(session\)/);
+  assert.match(js,/await window\.OrbitSession\.login\(val\);await unlockWorkspace\(session\)/);
+  assert.match(js,/await window\.OrbitSession\.check\(\);await unlockWorkspace\(session\)/);
   assert.match(read('workspace-session.js'),/if\(d.success!==true\)throw/);
   assert.match(js,/if\(!workspaceInitialized\)\{workspaceInitialized=true;initialize\(\);\}/);
   assert.doesNotMatch(js,/setBusy\(false\);initialize\(\);resize\(\)/);
 });
 
-test('public landing has explicit member access and retains verified workspace unlock',()=>{
+test('public landing has honest private preview access and retains verified workspace unlock',()=>{
   const html=read('index.html');
   assert.match(html,/id="publicTitle">Something new/);
-  assert.match(html,/id="loginTitle">Member access/);
+  assert.match(html,/id="loginTitle">Early access/);
   assert.match(html,/id="passwordInput" type="password"/);
-  assert.match(read('app.js'),/await window\.OrbitSession\.login\(val\);unlockWorkspace\(session\)/);
+  assert.match(read('app.js'),/await window\.OrbitSession\.login\(val\);await unlockWorkspace\(session\)/);
 });
 test('v2.6: legacy local chat storage stays owner-only; colleague uses independent storage',async()=>{
   const {chatStorageKeys,DB_NAME,LEGACY_KEY}=await import('../chat-store.js');

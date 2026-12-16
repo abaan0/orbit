@@ -1,4 +1,4 @@
-# Orbit Workspace v2.6.0
+# Orbit Workspace v2.8.0
 
 An invite-only multi-user coding workspace with Code, Screenshot and File Vaults and optional Gemini Copilot. Use only personal data or data expressly authorized for transfer to these external services.
 
@@ -11,9 +11,19 @@ An invite-only multi-user coding workspace with Code, Screenshot and File Vaults
 - File Vault: five binary file slots per workspace, maximum 3 MB each, 24-hour expiry.
 - Authenticated health and usage dashboard. Record sizes are serialized payload bytes, not entire account billing. Gemini configuration is not a live Gemini test.
 - Root workspace navigation: Copilot, Code Vault, Screenshots, File Vault and Health & usage switch within the main page. Existing direct Vault routes remain available and use the shared workspace session.
+- Workspace settings: independent names for all five code and five screenshot slots, configurable opening page (Code Vault by default), and an optional device-local last-view preference. Settings sync through the existing Redis service.
+- Mobile workspace navigation: Code, Screenshots, Files, and More (Compare, health, Copilot, Settings and Lock).
 - Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
 
-## Upgrade to 2.6.0
+## Upgrade to 2.8.0
+
+See [UPDATE_V2.8.0.md](UPDATE_V2.8.0.md). Includes all v2.7 updates and needs no new environment variables or database migration.
+
+## Historical upgrade to 2.7.0
+
+See [UPDATE_V2.7.0.md](UPDATE_V2.7.0.md). Refresh after the deployment. No new configuration or Redis data changes are required.
+
+## Historical upgrade to 2.6.0
 
 Read [UPDATE_V2.6.0.md](UPDATE_V2.6.0.md) before deployment. The owner retains the original data keys, the colleague starts with separate empty vaults, and existing sessions are invalidated. Old deployments must be retired or protected before sharing the colleague password.
 
@@ -37,7 +47,7 @@ See `UPGRADE_V2.0.0.md`. Copy the update into the existing repository; do not re
 
 Chat uses the existing Gemini Interactions API and sends a prompt, selected model and previous interaction ID. The full local history is not repeatedly uploaded. The model selector matches the current backend allowlist; provider availability and free quotas may change.
 
-Vault uses Redis through Vercel functions. There is no recurring timer. Opening or returning to the Vault, changing slots or clicking Load latest triggers requests as needed. Pending edits and open screenshot viewers are protected against automatic replacement. The dashboard obtains a metadata summary for five screenshot slots and text record sizes in one HTTP request; Redis commands within that request may have separate billing implications. Gallery previews load for the selected slot; original image bytes load on demand. Data may become stale until the next refresh.
+Vault uses Redis through Vercel functions. Workspace preferences are small, separate Redis hash fields, read at sign-in and on demand, and updated only when saving changed settings. An opening-page preference of Remember last section stores only a page identifier in browser-local storage per workspace. There is no recurring network timer. Opening or returning to the Vault, changing slots or clicking Load latest triggers requests as needed. Pending edits and open screenshot viewers are protected against automatic replacement. The dashboard obtains a metadata summary for five screenshot slots and text record sizes in one HTTP request; Redis commands within that request may have separate billing implications. Gallery previews load for the selected slot; original image bytes load on demand. Data may become stale until the next refresh.
 
 The first chat load migrates valid existing localStorage history transactionally; old data is removed only after success. Chat storage remains browser-local, is partitioned by workspace, and is not backed up to Redis. Clearing website storage removes local chats; installing the PWA may use a separate browser storage context, depending on the platform. If IndexedDB fails, the original legacy data is kept and new chat changes are session-only.
 

@@ -27,7 +27,7 @@ if(panel){
   $('compareIgnoreWhitespace').onchange=clearResult;
   $('compareSwap').onclick=()=>{[original.value,modified.value]=[modified.value,original.value];clearResult();};
   $('compareClear').onclick=()=>{if((!original.value&&!modified.value)||confirm('Clear both local versions?'))clear();};
-  for(const [id,input] of [['compareCopyOriginal',original],['compareCopyModified',modified]])$(id).onclick=async()=>{if(!authorized())return;try{await navigator.clipboard.writeText(input.value);status.textContent='Code copied.';}catch{input.focus();input.select();status.textContent='Clipboard unavailable. Copy the selected text manually.';}};
+  for(const [id,input] of [['compareCopyOriginal',original],['compareCopyModified',modified]])$(id).onclick=async()=>{if(!authorized())return;try{await navigator.clipboard.writeText(input.value);if(authorized()){status.textContent='Code copied.';window.OrbitFeedback?.done($(id),'✓ Copied','Code copied.');}}catch{if(authorized()){input.focus();input.select();status.textContent='Clipboard unavailable. Copy the selected text manually.';window.OrbitFeedback?.done($(id),'Copy manually','Clipboard unavailable. Copy manually.','error');}}};
   window.OrbitCodeCompare={clear,hasPending:()=>Boolean(original.value||modified.value)};
   new MutationObserver(()=>{if(document.body.hasAttribute('data-locked'))clear();}).observe(document.body,{attributes:true,attributeFilter:['data-locked']});
   window.addEventListener('pagehide',e=>{if(!e.persisted)clear();});

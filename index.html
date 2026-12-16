@@ -2,21 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#202020" />
   <meta name="description" content="Orbit is a project in development. Authorized members can sign in." />
-  <title>Orbit | Project in development</title>
+  <title>Orbit</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icons/orbit-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./copilot.css" />
-  <link rel="stylesheet" href="./orbit-v2.css" />
-  <link rel="stylesheet" href="./workspace-nav.css">
-  <link rel="stylesheet" href="./file-vault.css">
+  <link rel="stylesheet" href="./orbit-v2.css?v=2.8.0" />
+  <link rel="stylesheet" href="./workspace-nav.css?v=2.8.0">
+<link rel="stylesheet" href="./workspace-settings.css?v=2.8.0">
+  <link rel="stylesheet" href="./file-vault.css?v=2.8.0">
   <link rel="stylesheet" href="./code-compare.css">
-<script src="./workspace-session.js?v=2.6.0"></script>
+<script src="./workspace-session.js?v=2.8.0"></script>
+<script src="./workspace-preferences.js?v=2.8.0"></script>
+<link rel="stylesheet" href="./action-feedback.css?v=2.8.0">
+<script src="./action-feedback.js?v=2.8.0"></script>
 </head>
 <body data-locked>
   <div class="shell" id="workspaceShell" inert hidden>
@@ -33,6 +37,7 @@
         <a class="new-chat orbit-side-link" href="./screenshots.html"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 16-5-5L5 21"/></svg> Screenshots</a>
         <button class="new-chat orbit-side-link" type="button" id="openCodeCompare"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3v18M17 3v18M3 8h8m-4-4v8m6 4h8"/></svg> Code Compare</button>
         <a class="new-chat orbit-side-link" href="./screenshots.html#usage"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg> Health &amp; usage</a>
+        <button class="new-chat orbit-side-link" type="button" id="openWorkspaceSettings">⚙ Workspace settings</button>
       </nav>
       <button type="button" id="installOrbit" class="orbit-install" hidden>Install Orbit</button>
       <div id="localStorageState" class="orbit-local-info" role="status">Opening local chat storage…</div>
@@ -79,42 +84,60 @@
       <header class="orbit-public-header"><span class="orbit-public-brand"><span aria-hidden="true">◈</span> ORBIT</span><span class="orbit-public-status">In development</span></header>
       <div class="orbit-public-main">
         <div class="orbit-public-intro">
-          <p class="orbit-public-kicker">PROJECT UPDATE</p>
+          <p class="orbit-public-kicker">PRIVATE PREVIEW</p>
           <h1 id="publicTitle">Something new<br>is in the works.</h1>
-          <p>Orbit is an ongoing personal development project. The public experience is not available yet.</p>
+          <p>Orbit is an independent project currently in private preview. Public availability and updates will be announced here.</p>
         </div>
     <form class="auth-panel" id="authForm">
-      <h2 id="loginTitle">Member access</h2>
-      <p>Enter your workspace password if you have been granted access.</p>
-      <label for="passwordInput">Workspace password</label>
-      <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required maxlength="1024" />
+      <h2 id="loginTitle">Early access</h2>
+      <p>Already have an invitation? Enter your access code to continue.</p>
+      <label for="passwordInput">Access code</label>
+      <div class="orbit-access-field">
+        <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Your access code" required maxlength="1024" aria-describedby="previewNote" />
+        <button id="toggleAccessCode" type="button" aria-pressed="false" aria-label="Show access code">Show</button>
+      </div>
       <p class="auth-error" id="authError" role="alert" hidden></p>
-      <button class="auth-submit" type="submit">Sign in</button>
-      <small>Your password is not stored in browser storage. The session expires after eight hours. Lock clears local working data; save important drafts first. Use only data you are authorized to transfer.</small>
+      <button class="auth-submit" type="submit">Continue</button>
+      <small id="previewNote">Not invited yet? Orbit is not available publicly at this time. Check back for future updates.</small>
     </form>
       </div>
       <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
-    <noscript>JavaScript is required to sign in.</noscript>
+    <noscript>JavaScript is required for private access.</noscript>
     </div>
   </section>
   <section id="orbitFileVault" class="file-vault" hidden aria-labelledby="fileVaultTitle">
-    <header class="fv-heading"><div><h1 id="fileVaultTitle">File Vault</h1><p>Temporary file transfer between your devices.</p></div><span id="fvCount" class="fv-badge">0 / 5</span></header>
-    <p id="fvStatus" role="status" aria-live="polite" class="fv-status">Unlock the Vault to access files.</p>
+    <header class="fv-heading">
+      <div><h1 id="fileVaultTitle">File Vault</h1><p>Move files between your devices.</p></div>
+      <div class="fv-actions fv-toolbar"><button type="button" id="fvReload">↻ Load latest</button><button type="button" id="fvLock">Lock</button></div>
+    </header>
     <form id="fvLogin" class="fv-panel" hidden>
-      <label for="fvPassword">Vault password</label>
+      <label for="fvPassword">Access code</label>
       <div class="fv-actions"><input type="password" id="fvPassword" required maxlength="1024" autocomplete="current-password"><button type="submit" class="fv-primary">Unlock</button></div>
     </form>
+    <p id="fvStatus" role="status" aria-live="polite" class="fv-status">Unlock to access files.</p>
     <div id="fvWorkspace" hidden>
-      <div class="fv-panel fv-upload" id="fvDrop">
-        <strong>Upload a file</strong><p>PDF, Excel, Word, ZIP, logs and other files. Maximum 3 MB each.</p>
-        <input type="file" id="fvInput" aria-label="Choose a file" hidden>
-        <div class="fv-actions"><button type="button" id="fvChoose">Choose file</button><button type="button" id="fvUpload" class="fv-primary" disabled>Upload</button></div>
-        <p id="fvSelected" class="fv-note">No file selected.</p>
-        <p class="fv-note">Files expire 24 hours after upload. Only transfer files you are authorized to share and keep the original separately.</p>
+      <div class="fv-capacity">
+        <div><strong id="fvCount">0 of 5 files</strong><small>Maximum 3 MB per file · 24-hour expiry</small></div>
+        <div class="fv-usage"><meter id="fvMeter" min="0" max="5" value="0" aria-label="File slots occupied"></meter><span id="fvBytes">0 KB stored</span></div>
       </div>
-      <div class="fv-list-heading"><h2>Saved files</h2><div class="fv-actions"><button type="button" id="fvReload">Load latest</button><button type="button" id="fvLock">Lock</button></div></div>
-      <div id="fvList" class="fv-list"></div>
-      <section id="fvDownload" class="fv-panel" hidden aria-label="Prepared file"><strong id="fvDownloadName"></strong><p>File ready. Save it to your device or use the system share sheet.</p><div class="fv-actions"><a id="fvSave" download>Save file</a><button type="button" id="fvShare" hidden>Share</button><button type="button" id="fvClose">Close</button></div></section>
+      <div class="fv-layout">
+        <section class="fv-panel fv-upload" id="fvDrop" aria-labelledby="fvUploadTitle">
+          <div class="fv-drop-icon" aria-hidden="true">↑</div>
+          <h2 id="fvUploadTitle">Add a file</h2><p>Drop a file here or choose one from your device.</p>
+          <input type="file" id="fvInput" aria-label="Choose a file" hidden>
+          <button type="button" id="fvChoose" class="fv-choose">Choose file</button>
+          <div id="fvSelection" class="fv-selection" hidden>
+            <div><span>Selected file</span><strong id="fvSelected"></strong></div>
+            <button type="button" id="fvCancel" class="fv-cancel" aria-label="Remove selected file">×</button>
+          </div>
+          <button type="button" id="fvUpload" class="fv-primary fv-wide" disabled>Upload file</button>
+          <p class="fv-note">Keep the original separately. Transfer only files you are authorized to share.</p>
+        </section>
+        <section class="fv-library" aria-labelledby="fvListTitle">
+          <div class="fv-list-heading"><h2 id="fvListTitle">Saved files</h2><span id="fvAvailable">5 available slots</span></div>
+          <div id="fvList" class="fv-list"></div>
+        </section>
+      </div>
     </div>
   </section>
   <section id="orbitCodeCompare" class="orbit-compare" hidden aria-labelledby="compareTitle">
@@ -131,11 +154,43 @@
       <div class="compare-results" id="compareResults" aria-label="Comparison results"></div><button type="button" id="compareMore" class="compare-more" hidden>Show more</button>
     </div>
   </section>
+  <section id="orbitWorkspaceSettings" class="orbit-settings" hidden aria-labelledby="settingsTitle">
+    <div class="os-wrap">
+      <header><h1 id="settingsTitle">Workspace settings</h1><p>Opening page and slot names sync across your devices, separately for each workspace.</p></header>
+      <form id="orbitSettingsForm">
+        <section class="os-card"><h2>Opening page</h2><label for="openingPage">Open this section after sign-in</label>
+          <select id="openingPage" name="openingPage">
+            <option value="vault">Code Vault (default)</option><option value="screenshots">Screenshot Vault</option><option value="files">File Vault</option><option value="compare">Code Compare</option><option value="usage">Health &amp; usage</option><option value="chat">Copilot</option><option value="last">Remember last section on this device</option>
+          </select><p>Applies the next time you open Orbit. Direct vault links still work.</p>
+        </section>
+        <div class="os-grid">
+          <section class="os-card"><h2>Code slots</h2>
+            <label class="os-slot" for="code1"><span>Slot 1</span><input id="code1" name="code1" maxlength="32" placeholder="Slot 1" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="code2"><span>Slot 2</span><input id="code2" name="code2" maxlength="32" placeholder="Slot 2" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="code3"><span>Slot 3</span><input id="code3" name="code3" maxlength="32" placeholder="Slot 3" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="code4"><span>Slot 4</span><input id="code4" name="code4" maxlength="32" placeholder="Slot 4" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="code5"><span>Slot 5</span><input id="code5" name="code5" maxlength="32" placeholder="Slot 5" autocomplete="off" spellcheck="false"></label>
+          </section>
+          <section class="os-card"><h2>Screenshot slots</h2>
+            <label class="os-slot" for="screenshots1"><span>Slot 1</span><input id="screenshots1" name="screenshots1" maxlength="32" placeholder="Slot 1" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="screenshots2"><span>Slot 2</span><input id="screenshots2" name="screenshots2" maxlength="32" placeholder="Slot 2" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="screenshots3"><span>Slot 3</span><input id="screenshots3" name="screenshots3" maxlength="32" placeholder="Slot 3" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="screenshots4"><span>Slot 4</span><input id="screenshots4" name="screenshots4" maxlength="32" placeholder="Slot 4" autocomplete="off" spellcheck="false"></label>
+            <label class="os-slot" for="screenshots5"><span>Slot 5</span><input id="screenshots5" name="screenshots5" maxlength="32" placeholder="Slot 5" autocomplete="off" spellcheck="false"></label>
+          </section>
+        </div>
+        <p class="os-note">Leave a name blank to restore its number. Renaming never moves or deletes saved content. Avoid putting sensitive information in slot names.</p>
+        <div class="os-actions"><button type="submit" id="osSave" class="os-primary" disabled>Save settings</button><button type="button" id="osReload">Reload settings</button><button type="button" id="osReset" disabled>Restore defaults</button></div>
+        <p id="osStatus" role="status" aria-live="polite">Loading settings…</p>
+      </form>
+    </div>
+  </section>
   <div class="toast" id="toast" role="status" hidden></div>
-  <script type="module" src="./app.js?v=2.6.0"></script>
+  <script type="module" src="./app.js?v=2.8.0"></script>
   <script src="./pwa.js" defer></script>
-  <script src="./file-vault.js?v=2.6.0" defer></script>
-  <script type="module" src="./code-compare-ui.js"></script>
-  <script src="./workspace-nav.js" defer></script>
+  <script src="./file-vault.js?v=2.8.0" defer></script>
+  <script type="module" src="./code-compare-ui.js?v=2.8.0"></script>
+  <script src="./workspace-settings.js?v=2.8.0" defer></script>
+  <script src="./workspace-nav.js?v=2.8.0" defer></script>
 </body>
 </html>

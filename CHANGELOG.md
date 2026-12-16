@@ -1,3 +1,21 @@
+## v2.8.0
+
+- Code Vault is the default landing view after authentication; choose an alternative opening page or remember the last section on the current device in Workspace settings.
+- Rename each of the five Code Vault slots and five Screenshot Vault slots independently. Names and opening-page preferences sync per workspace in a separate Redis hash. Blank names restore numbered labels. Existing vault records are untouched.
+- Four-item phone navigation (Code, Screenshots, Files, More) with an accessible More menu for Compare, Health & usage, Copilot, Settings and Lock. Embedded vault pages use responsive slot grids and retain the v2.7 action feedback.
+- No Quick Transfer, code version history, additional packages, environment variables or paid services. Preference reads/writes use the existing Redis service and are on demand.
+- 89 automated tests pass. See UPDATE_V2.8.0.md for browser validation and rollout steps.
+
+## v2.7.0
+
+- Simplified private-preview landing card with explicitly labeled access code and Show/Hide control. No contact collection or notification promise.
+- The browser tab is consistently titled Orbit across all pages and views; internal navigation remains descriptive.
+- Redesigned responsive File Vault with drag/drop, capacity meter, selection and cancel controls, file type/size/expiry, and inline prepared Save/Share actions.
+- Verified upload/delete responses update the file list without an extra automatic round trip.
+- Immediate pending, success and error labels on Code/Screenshot Vault action buttons, plus lightweight viewport feedback and mobile-friendly upload placement. Code Compare copy feedback included.
+- Authentication, server APIs, existing data and per-user namespaces unchanged; no new environment variables or dependencies.
+- 77 automated tests pass.
+
 ## v2.6.0
 
 - Password-only login maps to an owner or colleague workspace.

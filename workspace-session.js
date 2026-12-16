@@ -6,7 +6,7 @@ for(const key of ['orbit-code-password-v1','orbit-vault-password-v1'])sessionSto
 let deadline=0,timer=null,locking=false,workspaceId=null;
 const locked=()=>sessionStorage.getItem(lockKey)==='1';
 const headers=()=>({'X-Vault-Request':'1','X-Orbit-Workspace':workspaceId||''});
-function hide(){document.body?.setAttribute('data-locked','');if(document.body)document.body.style.visibility='hidden';window.OrbitClearLocal?.();}
+function hide(){document.body?.setAttribute('data-locked','');if(document.body)document.body.style.visibility='hidden';window.OrbitPreferences?.clear();window.OrbitClearLocal?.();}
 function localLock(){if(window.top!==window){try{if(window.top.OrbitSession)return window.top.OrbitSession.localLock();}catch{}}if(locking)return;locking=true;sessionStorage.setItem(lockKey,'1');clearTimeout(timer);hide();location.reload();}
 function arm(expires){if(!Number.isSafeInteger(expires))return;deadline=expires;clearTimeout(timer);if(deadline<=Date.now()){localLock();return;}timer=setTimeout(localLock,Math.max(1,deadline-Date.now()));}
 function bindSession(d){

@@ -1,3 +1,4 @@
+import { handlePreferences } from '../lib/preferences.js';
 import { handleFileVault } from '../lib/file-vault.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { workspaceUsers, authenticatePassword, workspaceSession, matchesWorkspace, issueSession, clearSession, geminiAvailable } from '../lib/session.js';
@@ -449,6 +450,7 @@ export default async function handler(req, res) {
     const session=workspaceSession(req,users);
     if (!matchesWorkspace(req,session)) return reply(res, 401, { error: 'Vault session expired or workspace changed. Unlock again.' });
     const {workspaceId,sessionExpiresAt}=session;
+    if (req.query?.kind === 'preferences') return await handlePreferences(workspaceId,req,res,body,{redisCommand,reply});
     if (req.query?.kind === 'file') return await handleFileVault(workspaceId,req,res,body,sessionExpiresAt,{redisCommand,stageImage,reply});
     if (req.query?.kind === 'summary') {
       if (req.method !== 'GET') return reply(res,405,{error:'Summary is read-only.'});

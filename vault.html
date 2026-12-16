@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#202020">
   <meta name="description" content="Shared code vault for permitted development notes and snippets">
-  <title>Code Vault | Copilot</title>
+  <title>Orbit</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <style>
     :root {color-scheme:dark;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;--bg:#202020;--panel:#2d2d2d;--edge:#414141;--muted:#adadad;--white:#f6f6f6;--blue:#bdc9ff}
@@ -55,14 +55,19 @@
     .login .status{padding-top:12px}
     .tabs{display:flex;gap:18px;align-items:center;font-size:13px;margin:20px 0 0}.tabs a{color:var(--blue);text-decoration:none}.tabs [aria-current]{color:#fff;border-bottom:2px solid var(--blue);padding-bottom:5px}
     @media(max-width:640px){.page{padding:15px 12px 36px}.card{padding:14px}.btn{flex:1 1 auto}.actions{gap:8px}#draftCode{min-height:52vh}.back{font-size:12px}}
-  </style>
+  .slot-settings-link{display:inline-block;color:#c5cfff;font-size:13px;margin:0 0 16px;text-decoration:underline;text-underline-offset:3px;padding:5px 0}
+.slots .slot{overflow-wrap:anywhere;min-width:0;min-height:44px}
+@media(max-width:850px){html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none} .slots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.slots .slot{padding:10px 7px}.slot-settings-link{min-height:40px;display:inline-flex;align-items:center}}
+</style>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/orbit-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="./action-feedback.css?v=2.8.0">
+<script src="./action-feedback.js?v=2.8.0"></script>
 </head>
 <body>
   <div class="page">
     <header>
       <div class="brand"><span class="mark">✳</span><div><strong>Code Vault</strong><small>Part of your independent Copilot workspace</small></div></div>
-      <a href="/" class="back">← Return to chat</a>
+      <a href="/#chat" class="back">← Return to chat</a>
     </header>
     <nav class="tabs" aria-label="Vault sections"><a href="./vault.html" aria-current="page">Code / text</a><a href="./screenshots.html">Screenshots</a></nav>
     <h1>Save once. Open anywhere.</h1>
@@ -75,6 +80,7 @@
         <button class="slot" data-slot="4">Slot 4</button>
         <button class="slot" data-slot="5">Slot 5</button>
       </div>
+      <a class="slot-settings-link" href="/#settings">Rename slots in settings</a>
       <label for="draftTitle">Title</label>
       <input id="draftTitle" type="text" maxlength="100" placeholder="e.g. ABAP test program" autocomplete="off" spellcheck="false">
       <label for="draftCode">Code / text</label>
@@ -102,7 +108,8 @@
       <div id="authMessage" class="status bad" role="alert"></div>
     </form>
   </div>
-  <script src="./workspace-session.js?v=2.6.0"></script>
+  <script src="./workspace-session.js?v=2.8.0"></script>
+<script src="./workspace-preferences.js?v=2.8.0"></script>
 <script>
 (() => {
   'use strict';
@@ -112,10 +119,13 @@
   const MAX_BYTES = 3500000;
   const MAX_JSON_BYTES = 3950000;
   const slots = [...document.querySelectorAll('[data-slot]')];
-  let lastLoad = 0;
+  let lastLoad = 0, copying = false;
   let slot = 1, revision = null, ready = false, dirty = false, busy = false, unlocked = false;
+  let labelsAttached=false;
+  function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('code');}}
   let manualLock = sessionStorage.getItem(LOCK_KEY) === '1';
   const validRevision = value => typeof value === 'string' && (value === 'empty' || /^[a-f0-9]{40}$/.test(value));
+  const feedback=()=>window.OrbitFeedback;
   function status(message, type = '') {
     $('status').textContent = message;
     $('status').className = 'status ' + type;
@@ -127,6 +137,7 @@
       button.setAttribute('aria-pressed', String(Number(button.dataset.slot) === slot));
     }
     for (const id of ['draftTitle', 'draftCode', 'saveBtn', 'deleteBtn', 'copyBtn', 'downloadBtn']) $(id).disabled = busy || !unlocked || !ready;
+    $('copyBtn').disabled = copying || busy || !unlocked || !ready;
     for (const id of ['reloadBtn', 'lockBtn']) $(id).disabled = busy || !unlocked;
     $('unlockBtn').disabled = busy;
     $('passwordInput').disabled = busy;
@@ -193,15 +204,18 @@
     dirty = false; stats();
     status(data.updatedAt ? `Slot ${slot} loaded from your workspace.` : `Slot ${slot} is empty.`, 'good');
   }
-  async function load(target = slot) {
+  async function load(target = slot, manual = false) {
     if (busy || !unlocked) return;
     setBusy(true); status(`Loading Slot ${target}…`);
+    if (manual) {feedback()?.label($('reloadBtn'),'Loading…','pending',0);window.OrbitPreferences?.refreshSlotLabels().catch(()=>{});}
     try {
       const data = await request('GET', null, target);
       applyLoaded(data, target);
+      if(manual)feedback()?.done($('reloadBtn'),'✓ Updated','Slot refreshed.');
     } catch (error) {
       handleError(error);
       if (error.status !== 401 && ready) status(`Could not load Slot ${target}. Still displaying Slot ${slot}. ${error.message}`, 'bad');
+      if(manual&&error.status!==401)feedback()?.done($('reloadBtn'),'Retry',error.message,'error');
     } finally { setBusy(false); }
   }
   async function save() {
@@ -210,7 +224,7 @@
     if (!code.trim() && !title.trim()) return status('Enter a title or some text first.', 'bad');
     const data = {title, code, revision};
     if (code.length > MAX_CHARS || new Blob([code]).size > MAX_BYTES || new Blob([JSON.stringify(data)]).size > MAX_JSON_BYTES) return status('Draft too large after encoding. Split it into smaller slots.', 'bad');
-    setBusy(true); status('Saving to your workspace…');
+    setBusy(true); status('Saving to your workspace…');feedback()?.label($('saveBtn'),'Saving…','pending',0);
     try {
       const saved = await request('PUT', data);
       if (saved.saved !== true || saved.slot !== slot || !validRevision(saved.revision) || saved.revision === 'empty') throw new Error('Save response could not be verified. Load the cloud copy to check.');
@@ -218,8 +232,8 @@
       $('draftTitle').value = saved.title;
       $('savedAt').textContent = safeDate(saved.updatedAt);
       dirty = false;
-      status(`Slot ${slot} saved.`, 'good');
-    } catch (error) { handleError(error); }
+      status(`Slot ${slot} saved.`, 'good');feedback()?.done($('saveBtn'),'✓ Saved','Code saved.');
+    } catch (error) { handleError(error);if(error.status!==401)feedback()?.done($('saveBtn'),'Retry save',error.message,'error'); }
     finally { setBusy(false); }
   }
   async function changeSlot(next) {
@@ -230,43 +244,45 @@
   async function reload() {
     if (busy || !unlocked) return;
     if (dirty && !confirm('Discard unsaved changes if the latest cloud copy loads successfully?')) return;
-    await load();
+    await load(slot,true);
   }
   async function remove() {
     if (busy || !unlocked || !ready || !validRevision(revision)) return;
     if (!confirm(`Permanently delete the saved version of Slot ${slot}${dirty ? ' and discard your unsaved edits' : ''}?`)) return;
-    setBusy(true); status(`Deleting Slot ${slot}…`);
+    setBusy(true); status(`Deleting Slot ${slot}…`);feedback()?.label($('deleteBtn'),'Deleting…','pending',0);
     try {
       const result = await request('DELETE', {revision});
       if (result.deleted !== true || result.slot !== slot || result.revision !== 'empty') throw new Error('Delete result could not be verified. Reload before retrying.');
       clearEditor(); ready = true; revision = result.revision;
       $('savedAt').textContent = 'Not saved';
-      status(`Slot ${slot} deleted.`, 'good');
-    } catch (error) { handleError(error); }
+      status(`Slot ${slot} deleted.`, 'good');feedback()?.done($('deleteBtn'),'✓ Deleted','Slot deleted.');
+    } catch (error) { handleError(error);if(error.status!==401)feedback()?.done($('deleteBtn'),'Retry delete',error.message,'error'); }
     finally { setBusy(false); }
   }
   async function copy() {
-    if (!unlocked || !ready || busy) return;
-    const code = $('draftCode').value;
-    if (!code) return status('There is no text to copy.', 'bad');
-    try { await navigator.clipboard.writeText(code); status('Text copied to clipboard.', 'good'); }
-    catch { $('draftCode').focus(); $('draftCode').select(); status('Text selected. Use Copy from the selection menu.'); }
+    if (!unlocked || !ready || busy || copying) return;
+    const code = $('draftCode').value,button=$('copyBtn');
+    if (!code) {status('There is no text to copy.', 'bad');feedback()?.done(button,'No text','There is no text to copy.','error');return;}
+    copying=true;paintControls();feedback()?.label(button,'Copying…','pending',0);
+    try { await navigator.clipboard.writeText(code); if(unlocked){status('Text copied to clipboard.', 'good');feedback()?.done(button,'✓ Copied','Text copied.');} }
+    catch { if(unlocked){$('draftCode').focus(); $('draftCode').select();status('Text selected. Use Copy from the selection menu.');feedback()?.done(button,'Copy manually','Clipboard unavailable. Copy the selected text manually.','error');} }
+    finally {copying=false;paintControls();}
   }
   function download() {
     if (!unlocked || !ready || busy) return;
     const code = $('draftCode').value;
-    if (!code) return status('There is no text to download.', 'bad');
+    if (!code) {status('There is no text to download.', 'bad');feedback()?.done($('downloadBtn'),'No text','There is no text to download.','error');return;}
     const url = URL.createObjectURL(new Blob([code], {type:'text/plain;charset=utf-8'}));
     const link = document.createElement('a'); link.href = url;
     link.download = `orbit-vault-slot-${slot}.txt`;
     document.body.append(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);feedback()?.done($('downloadBtn'),'✓ Requested','Download requested.');
   }
   async function login(provided) {
     if (!provided || busy) return;
     setBusy(true); $('authMessage').textContent = '';
     try {
-      await window.OrbitSession.login(provided);
+      await window.OrbitSession.login(provided);attachLabels();
       sessionStorage.removeItem(LOCK_KEY); manualLock = false; unlocked = true;
       $('authLayer').hidden = true; $('passwordInput').value = '';
       // Preserve dirty text when re-authenticating after a session expiry.
@@ -282,7 +298,7 @@
     if (manualLock) { auth(); return; }
     setBusy(true); status('Checking Vault session…');
     try {
-      await window.OrbitSession.check();
+      await window.OrbitSession.check();attachLabels();
       const data = await request('GET');
       applyLoaded(data, slot); unlocked = true; $('authLayer').hidden = true;
     } catch (error) {
@@ -291,7 +307,7 @@
   }
   function lock(){return window.OrbitSession.lock();}
   window.OrbitHasPending=()=>dirty||busy;
-  window.OrbitClearLocal=()=>{clearEditor();unlocked=false;ready=false;};
+  window.OrbitClearLocal=()=>{clearEditor();unlocked=false;ready=false;feedback()?.reset();};
   $('authForm').addEventListener('submit', e => {e.preventDefault(); login($('passwordInput').value);});
   for (const button of slots) button.addEventListener('click', () => changeSlot(Number(button.dataset.slot)));
   $('saveBtn').addEventListener('click', save);

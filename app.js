@@ -95,27 +95,34 @@ function showAuth(error=''){
   $overlay.hidden=false;$('authError').hidden=!error;$('authError').textContent=error;
   $('passwordInput').focus();
 }
-function unlockWorkspace(session){
+async function unlockWorkspace(session){
   workspaceId=session.workspaceId;
   $('workspaceAccount').textContent=workspaceId==='owner'?'Abdurrahman':'Colleague';
   $('workspaceAccountRole').textContent=workspaceId==='owner'?'(owner)':'(private workspace)';
   authenticated=true;geminiConfigured=session.geminiConfigured===true;$('passwordInput').value='';
+  let prefsUnavailable=false;
+  try{await window.OrbitPreferences?.refresh(true);}catch{prefsUnavailable=true;}
+  if(window.OrbitSession.locked())return;
   $overlay.hidden=true;$('workspaceShell').hidden=false;$('workspaceShell').inert=false;
   document.body.removeAttribute('data-locked');
   if(!workspaceInitialized){workspaceInitialized=true;initialize();}
-  checkHealth();$input.focus();
+  window.OrbitNavigation?.start();
+  if(prefsUnavailable)window.OrbitFeedback?.notify('Saved preferences unavailable. Using Code Vault by default.','error');
+  checkHealth();
 }
 window.OrbitHasPending=()=>busy||!!$input.value.trim();
 window.OrbitClearLocal=()=>{authenticated=false;chatAbort?.abort();threads=[];activeId=null;renderedMessages=[];renderedId=null;$input.value='';$messages.replaceChildren();$list.replaceChildren();store?.close();store=null;};
 $('globalLock').addEventListener('click',()=>window.OrbitSession.lock());
 async function checkHealth(){const el=$('statusBadge');try{const r=await fetch('/api/health',{cache:'no-store'});const data=await r.json();el.textContent=data.server==='ready'?'':'Setup required';el.className='status '+(data.server==='ready'?'ok':'bad');const dot=document.createElement('i');el.prepend(dot);}catch{el.textContent='Server unavailable';el.className='status bad';const dot=document.createElement('i');el.prepend(dot);}}
+function resetAccessCode(){const field=$('passwordInput'),toggle=$('toggleAccessCode');field.type='password';toggle.textContent='Show';toggle.setAttribute('aria-pressed','false');toggle.setAttribute('aria-label','Show access code');}
+$('toggleAccessCode').onclick=()=>{const field=$('passwordInput'),toggle=$('toggleAccessCode'),show=field.type==='password';field.type=show?'text':'password';toggle.textContent=show?'Hide':'Show';toggle.setAttribute('aria-pressed',String(show));toggle.setAttribute('aria-label',show?'Hide access code':'Show access code');field.focus();};
 $('authForm').addEventListener('submit',async event=>{
   event.preventDefault();const val=$('passwordInput').value,btn=$('authForm').querySelector('button[type=submit]');
   if(btn.disabled)return;
   btn.disabled=true;btn.textContent='Checking…';
-  try{const session=await window.OrbitSession.login(val);unlockWorkspace(session);}
-  catch(err){authenticated=false;showAuth(err.message);}
-  finally{$('passwordInput').value='';btn.disabled=false;btn.textContent='Sign in';}
+  try{const session=await window.OrbitSession.login(val);await unlockWorkspace(session);}
+  catch(err){authenticated=false;showAuth(err.status===401?'Orbit is in private preview. Please check your access code.':err.message);}
+  finally{$('passwordInput').value='';resetAccessCode();btn.disabled=false;btn.textContent='Continue';}
 });
 $('sendBtn').addEventListener('click',()=>sendMessage());$input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});$input.addEventListener('input',resize);$('searchChats').addEventListener('input',renderThreads);
 $('attachBtn').addEventListener('click',()=>$('fileInput').click());$('fileInput').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(file.size>400000){setError('This text file is too large for one prompt.');return;}try{const source=await file.text(),kind=/\.abap$/i.test(file.name)?'abap':'text';const addition=`File: ${file.name}\n\n\`\`\`${kind}\n${source}\n\`\`\``;const full=[$input.value.trim(),addition].filter(Boolean).join('\n\n');if(full.length>500000){setError('Message is too long (maximum 500,000 characters).');return;}$input.value=full;setError('');resize();$input.focus();}catch{setError('Could not read this text file.');}});
@@ -144,8 +151,8 @@ let storageUnavailable=false;
 async function startWorkspace(){
   setBusy(false);
   const btn=$('authForm').querySelector('button[type=submit]');btn.disabled=true;btn.textContent='Checking…';
-  try{const session=await window.OrbitSession.check();unlockWorkspace(session);}
+  try{const session=await window.OrbitSession.check();await unlockWorkspace(session);}
   catch(err){authenticated=false;showAuth(err.status===401?'':err.message);}
-  finally{btn.disabled=false;btn.textContent='Sign in';}
+  finally{btn.disabled=false;btn.textContent='Continue';}
 }
 startWorkspace();
