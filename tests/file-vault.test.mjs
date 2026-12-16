@@ -11,7 +11,7 @@ const put=(key,value,ttl)=>{db.set(key,value);expires.set(key,ttl);};
 const sha1=b=>createHash('sha1').update(b).digest('hex');
 function response(result){return new Response(JSON.stringify({result}),{status:200});}
 before(()=>{
- process.env.VAULT_PASSWORD='test-password';process.env.UPSTASH_REDIS_REST_URL='https://mock.invalid';process.env.UPSTASH_REDIS_REST_TOKEN='test-only';delete process.env.VAULT_SESSION_SECRET;
+ process.env.ORBIT_OWNER_PASSWORD='test-owner-password';process.env.ORBIT_COLLEAGUE_PASSWORD='test-colleague-password';process.env.ORBIT_SESSION_SECRET='test-only-session-secret-'.repeat(3);process.env.UPSTASH_REDIS_REST_URL='https://mock.invalid';process.env.UPSTASH_REDIS_REST_TOKEN='test-only';delete process.env.VAULT_SESSION_SECRET;
  Date.now=()=>now()+offset;
  globalThis.fetch=async (url,options)=>{
   const u=new URL(url);if(u.pathname.startsWith('/set/')){const key=decodeURIComponent(u.pathname.slice(5));assert.equal(u.searchParams.get('EX'),'120');assert.ok(Buffer.isBuffer(options.body));calls.push(['stage',key]);if(stageFail){stageFail=false;throw Error('stage unavailable');}const b=Buffer.from(options.body);if(corrupt){corrupt=false;b[0]^=1;}put(key,b,Date.now()+120000);return response('OK');}
@@ -35,8 +35,8 @@ before(()=>{
  };
 });
 after(()=>{globalThis.fetch=originalFetch;process.env=env;Date.now=now;});
-async function call(method,slot='list',body=null,cookie='',id,header=true){const result={headers:{},statusCode:0,body:null};const res={setHeader(k,v){result.headers[k.toLowerCase()]=v;},status(n){result.statusCode=n;return this;},json(data){result.body=data;return this;},send(data){result.body=data;return this;}};await handler({method,query:{kind:'file',slot,...(id?{id}:{})},body,headers:{...(header?{'x-vault-request':'1'}:{}),cookie}},res);return result;}
-async function login(){const r=await call('POST','list',{action:'login',password:'test-password'});assert.equal(r.statusCode,200);return r.headers['set-cookie'].split(';')[0];}
+async function call(method,slot='list',body=null,cookie='',id,header=true,workspaceId='owner'){const result={headers:{},statusCode:0,body:null};const res={setHeader(k,v){result.headers[k.toLowerCase()]=v;},status(n){result.statusCode=n;return this;},json(data){result.body=data;return this;},send(data){result.body=data;return this;}};await handler({method,query:{kind:'file',slot,...(id?{id}:{})},body,headers:{...(header?{'x-vault-request':'1'}:{}),'x-orbit-workspace':workspaceId,cookie}},res);return result;}
+async function login(password='test-owner-password'){const r=await call('POST','list',{action:'login',password});assert.equal(r.statusCode,200);return r.headers['set-cookie'].split(';')[0];}
 const payload=(data,name='example.xlsx')=>({name,data:Buffer.from(data).toString('base64')});
 let cookie,entry;
 test('file operations require existing Vault session and request header',async()=>{assert.equal((await call('GET')).statusCode,401);assert.equal((await call('PUT','1',payload('secret'))).statusCode,401);assert.equal((await call('DELETE','1',{id:randomUUID()})).statusCode,401);cookie=await login();assert.equal((await call('GET','list',null,cookie,undefined,false)).statusCode,403);assert.equal((await call('GET','list',null,cookie)).statusCode,200);});
@@ -47,3 +47,24 @@ test('maximum 3 MB binary file and sanitized filename are supported without stor
 test('stage failure, corruption or ambiguous commit does not leave committed partial file',async()=>{for(const fail of [()=>{stageFail=true;},()=>{corrupt=true;},()=>{commitFail=true;}]){fail();assert.equal((await call('PUT','3',payload('test'),cookie)).statusCode,502);assert.equal(get(prefix+'data:3'),null);assert.equal(get(prefix+'meta:3'),null);assert.equal([...db.keys()].filter(k=>k.includes(':stage:')).length,0);}});
 test('download integrity check refuses tampered data',async()=>{const original=get(prefix+'data:1');put(prefix+'data:1',Buffer.from('corrupt'),expires.get(prefix+'data:1'));assert.equal((await call('GET','1',null,cookie,entry.id)).statusCode,502);put(prefix+'data:1',original,entry.expiresAt);});
 test('session expiry and file expiry are independent; expired files are not listed or downloadable',async()=>{offset=8*3600000+1000;assert.equal((await call('GET','list',null,cookie)).statusCode,401);cookie=await login();assert.equal((await call('GET','1',null,cookie,entry.id)).statusCode,200);offset=24*3600000+1000;cookie=await login();const r=await call('GET','list',null,cookie);assert.deepEqual(r.body.files,[]);assert.equal((await call('GET','1',null,cookie,entry.id)).statusCode,404);assert.equal(get(prefix+'data:1'),null);assert.equal(get(prefix+'meta:1'),null);offset=0;});
+
+test('v2.6: identical file slots, metadata, IDs, downloads and deletes remain independent',async()=>{
+  const owner=await login(),guest=await login('test-colleague-password');
+  const [a,b]=await Promise.all([
+    call('PUT','1',payload('owner file','owner.txt'),owner),
+    call('PUT','1',payload('guest file','guest.txt'),guest,undefined,true,'colleague')
+  ]);
+  assert.equal(a.statusCode,201);assert.equal(b.statusCode,201);
+  const g=(method,slot='list',body=null,id,workspaceId='colleague')=>call(method,slot,body,guest,id,true,workspaceId);
+  assert.deepEqual((await call('GET','list',null,owner)).body.files,[a.body.file]);
+  assert.deepEqual((await g('GET')).body.files,[b.body.file]);
+  assert.equal(get(prefix+'data:1').toString(),'owner file');
+  assert.equal(get('orbit:workspace:colleague:'+prefix+'data:1').toString(),'guest file');
+  assert.equal((await g('GET','1',null,a.body.file.id)).statusCode,404);
+  assert.equal((await g('GET','1',null,a.body.file.id,'owner')).statusCode,401);
+  assert.equal((await g('DELETE','1',{id:a.body.file.id})).statusCode,409);
+  assert.equal((await g('GET','1',null,b.body.file.id)).body.toString(),'guest file');
+  assert.equal((await g('DELETE','1',{id:b.body.file.id})).statusCode,200);
+  assert.equal((await call('GET','1',null,owner,a.body.file.id)).body.toString(),'owner file');
+  assert.equal(get('orbit:workspace:colleague:'+prefix+'data:1'),null);
+});

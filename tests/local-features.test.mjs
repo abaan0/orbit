@@ -42,3 +42,10 @@ test('public landing has explicit member access and retains verified workspace u
   assert.match(html,/id="passwordInput" type="password"/);
   assert.match(read('app.js'),/await window\.OrbitSession\.login\(val\);unlockWorkspace\(session\)/);
 });
+test('v2.6: legacy local chat storage stays owner-only; colleague uses independent storage',async()=>{
+  const {chatStorageKeys,DB_NAME,LEGACY_KEY}=await import('../chat-store.js');
+  assert.deepEqual(chatStorageKeys('owner'),{dbName:DB_NAME,legacyKey:LEGACY_KEY});
+  assert.notEqual(chatStorageKeys('colleague').dbName,DB_NAME);
+  assert.notEqual(chatStorageKeys('colleague').legacyKey,LEGACY_KEY);
+  assert.throws(()=>chatStorageKeys(undefined));
+});

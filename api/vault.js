@@ -1,6 +1,7 @@
 import { handleFileVault } from '../lib/file-vault.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { workspacePassword, sameSecret, sessionExpiration, issueSession, clearSession } from '../lib/session.js';
+import { workspaceUsers, authenticatePassword, workspaceSession, matchesWorkspace, issueSession, clearSession, geminiAvailable } from '../lib/session.js';
+import { workspaceKey } from '../lib/workspace-keys.js';
 
 // V1.1: unchanged Redis slot keys, atomic compare-and-swap, short-lived vault session.
 const MAX_CHARS = 800_000;
@@ -12,10 +13,10 @@ const IMAGE_PREFIX = 'orbit:shared-screenshot-vault:v1:';
 const MAX_IMAGE_BYTES = 2_500_000;
 const MAX_IMAGES = 10;
 const IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
-const imageMetaKey = slot => IMAGE_PREFIX + 'meta:' + slot;
-const thumbKey = (slot,index) => IMAGE_PREFIX+'thumb:'+slot+':'+index;
+const imageMetaKey = (workspaceId,slot) => workspaceKey(workspaceId,IMAGE_PREFIX + 'meta:' + slot);
+const thumbKey = (workspaceId,slot,index) => workspaceKey(workspaceId,IMAGE_PREFIX+'thumb:'+slot+':'+index);
 // Position 1 keeps the original V1.2/V1.3 key.
-const imageKey = (slot,index) => IMAGE_PREFIX + slot + (index === 1 ? '' : ':' + index);
+const imageKey = (workspaceId,slot,index) => workspaceKey(workspaceId,IMAGE_PREFIX + slot + (index === 1 ? '' : ':' + index));
 const LOGIN_WINDOW = 300;
 const LOGIN_LIMIT = 15;
 const LOGIN_KEY = 'orbit:vault:login-limit:v1';
@@ -297,18 +298,18 @@ function imageMetadata(value) {
   if (typeof m?.token !== 'string' || !/^[a-f0-9-]{36,64}$/.test(m.token) || !Number.isSafeInteger(m.expiresAt)) throw Error('Invalid image metadata');
   return m;
 }
-async function imageRead(slot, index) {
-  const keys = [imageMetaKey(slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(slot,i+1)), ...(index==='list'?Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(slot,i+1)):[])];
+async function imageRead(workspaceId, slot, index) {
+  const keys = [imageMetaKey(workspaceId,slot), ...Array.from({length:MAX_IMAGES}, (_,i)=>imageKey(workspaceId,slot,i+1)), ...(index==='list'?Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(workspaceId,slot,i+1)):[])];
   const values=await redisCommand(['EVAL',IMAGE_READ_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS),String(index)],index!=='list');
   if(index==='list')return values;
   if(!Array.isArray(values)||values.length!==2)throw Error('Invalid image read');
   const decode=value=>value==null||value===false?null:Buffer.from(value,'base64');
   return [decode(values[0]),decode(values[1])?.toString('utf8')??null];
 }
-async function imageSummary(res, sessionExpiresAt) {
+async function imageSummary(workspaceId,res, sessionExpiresAt) {
   const started = Date.now();
-  const keys = Array.from({length:MAX_SLOT},(_,i)=>[imageMetaKey(i+1),...Array.from({length:MAX_IMAGES},(_,j)=>imageKey(i+1,j+1))]).flat();
-  keys.push(...Array.from({length:MAX_SLOT},(_,i)=>KEY_PREFIX+(i+1)));
+  const keys = Array.from({length:MAX_SLOT},(_,i)=>[imageMetaKey(workspaceId,i+1),...Array.from({length:MAX_IMAGES},(_,j)=>imageKey(workspaceId,i+1,j+1))]).flat();
+  keys.push(...Array.from({length:MAX_SLOT},(_,i)=>workspaceKey(workspaceId,KEY_PREFIX+(i+1))));
   const result = await redisCommand(['EVAL',IMAGE_SUMMARY_SCRIPT,String(keys.length),...keys,String(Date.now()),String(IMAGE_TTL_MS)]);
   if (!Array.isArray(result) || result.length!==3 || !Number.isSafeInteger(result[1]) || result[1]<0 || result[1]>MAX_SLOT || !Number.isSafeInteger(result[2]) || result[2]<0) throw Error('Invalid usage summary');
   const [rows,textCount,textBytes] = result;
@@ -325,9 +326,9 @@ async function imageSummary(res, sessionExpiresAt) {
     return {slot:i+1,count:entries.length,storedBytes:entries.reduce((n,e)=>n+e.storedBytes,0),entries};
   });
   for (const s of slots) s.entries.sort((a,b)=>a.index-b.index);
-  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:Boolean(process.env.GEMINI_API_KEY),redisRoundTripMs:Date.now()-started,checkedAt:Date.now(),sessionExpiresAt});
+  return reply(res,200,{slots,totalCount:slots.reduce((n,s)=>n+s.count,0),storedBytes:slots.reduce((n,s)=>n+s.storedBytes,0),textCount,textBytes,redis:'online',geminiConfigured:geminiAvailable(workspaceId),redisRoundTripMs:Date.now()-started,checkedAt:Date.now(),sessionExpiresAt});
 }
-async function imageSlot(req, res, slot, body) {
+async function imageSlot(workspaceId,req, res, slot, body) {
   if (req.query?.index === 'all') {
     if (req.method !== 'DELETE') return reply(res,405,{error:'Bulk clear only supports DELETE.'});
     const entries = body?.entries;
@@ -335,7 +336,7 @@ async function imageSlot(req, res, slot, body) {
       return reply(res,400,{error:'Load the slot before deleting all screenshots.'});
     }
     const expected=Object.fromEntries(entries.map(e=>[String(e.index),e.token]));
-    const keys=[imageMetaKey(slot),...Array.from({length:MAX_IMAGES},(_,i)=>imageKey(slot,i+1)),...Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(slot,i+1))];
+    const keys=[imageMetaKey(workspaceId,slot),...Array.from({length:MAX_IMAGES},(_,i)=>imageKey(workspaceId,slot,i+1)),...Array.from({length:MAX_IMAGES},(_,i)=>thumbKey(workspaceId,slot,i+1))];
     const count=await redisCommand(['EVAL',IMAGE_CLEAR_SCRIPT,String(keys.length),...keys,JSON.stringify(expected)]);
     if (count === -1) return reply(res,409,{error:'This slot changed on another device or an image expired. Load latest and confirm again.'});
     if (count !== entries.length) throw Error('Unexpected bulk delete result');
@@ -343,7 +344,7 @@ async function imageSlot(req, res, slot, body) {
   }
   if (req.query?.index === 'list') {
     if (req.method !== 'GET') return reply(res,405,{error:'List is read-only.'});
-    const [fields,previews] = await imageRead(slot,'list');
+    const [fields,previews] = await imageRead(workspaceId,slot,'list');
     if (!Array.isArray(previews)||previews.length!==MAX_IMAGES||!Array.isArray(fields) || fields.length % 2) throw Error('Invalid image list');
     const entries = [];
     const now = Date.now();
@@ -368,14 +369,14 @@ async function imageSlot(req, res, slot, body) {
   }
   const index = req.query?.index === undefined ? 1 : Number(req.query.index);
   if (!Number.isInteger(index) || index < 1 || index > MAX_IMAGES || Array.isArray(req.query?.index)) return reply(res,400,{error:'Choose an image from 1 to 10.'});
-  const key = imageKey(slot,index);
+  const key = imageKey(workspaceId,slot,index);
   let image = null;
   if (req.method === 'PUT') {
     image = parseImage(body);
     if (!image) return reply(res,400,{error:'Choose a valid PNG, JPEG or WebP screenshot up to 2.5 MB.'});
   }
   if (req.method !== 'GET' && !validRevision(body?.revision)) return reply(res,428,{error:'Load the screenshot slot before changing it.'});
-  const values = await imageRead(slot,index);
+  const values = await imageRead(workspaceId,slot,index);
   if (!Array.isArray(values) || values.length!==2) throw Error('Invalid image read');
   const raw = values[0] || null;
   const meta = imageMetadata(values[1]);
@@ -395,11 +396,11 @@ async function imageSlot(req, res, slot, body) {
   const nextMeta = record ? JSON.stringify({token:record.writeId,expiresAt}) : '';
   // Details and previews expire with the original; the persistent slot hash holds no filenames or images.
   const thumbnail=record?JSON.stringify({token:record.writeId,data:validThumbnail(body?.thumbnail)?body.thumbnail:null,name:record.name,bytes:record.bytes,storedBytes:nextRaw.length,revision:revisionOf(nextRaw),uploadId}):'';
-  const stagingKey = IMAGE_PREFIX+'stage:'+randomUUID();
+  const stagingKey = workspaceKey(workspaceId,IMAGE_PREFIX+'stage:'+randomUUID());
   if(record)await stageImage(stagingKey,nextRaw);
   let changed;
   try {
-    const keys=[key,imageMetaKey(slot),stagingKey,thumbKey(slot,index)];
+    const keys=[key,imageMetaKey(workspaceId,slot),stagingKey,thumbKey(workspaceId,slot,index)];
     changed=await redisCommand(['EVAL',IMAGE_CAS_SCRIPT,String(keys.length),...keys,raw==null?'empty':'present',raw?sha1(raw):'',req.method==='DELETE'?'delete':'save',nextRaw?sha1(nextRaw):'',String(index),String(expiresAt),nextMeta,thumbnail]);
   } finally {
     // On a failed/ambiguous commit, the unique staging key is safe to delete.
@@ -419,10 +420,12 @@ export default async function handler(req, res) {
   }
   // Non-simple header prevents cross-origin browser requests from silently changing data.
   if (req.headers['x-vault-request'] !== '1') return reply(res, 403, { error: 'Refresh the Vault to use the latest version.' });
-  const requiredPassword = workspacePassword();
-  if (!requiredPassword) return reply(res, 503, { error: 'Vault password is not configured.' });
+  const users = workspaceUsers();
+  if (!users) return reply(res, 503, { error: 'Orbit workspace credentials are not configured correctly.' });
   const body = parseBody(req);
   if (req.method === 'POST' && body?.action === 'logout') {
+    const session=workspaceSession(req,users);
+    if(session&&!matchesWorkspace(req,session))return reply(res,401,{error:'Workspace changed. Sign in again.'});
     clearSession(res);
     return reply(res, 200, { locked: true });
   }
@@ -438,22 +441,24 @@ export default async function handler(req, res) {
         res.setHeader('Retry-After', String(LOGIN_WINDOW));
         return reply(res, 429, { error: 'Too many Vault login attempts. Try again in a few minutes.' });
       }
-      if (!sameSecret(body.password, requiredPassword)) return reply(res, 401, { error: 'Incorrect Vault password.' });
-      const sessionExpiresAt=issueSession(res,requiredPassword);
-      return reply(res, 200, { authenticated: true, success:true, sessionExpiresAt, geminiConfigured:!!process.env.GEMINI_API_KEY });
+      const workspaceId=authenticatePassword(body.password,users);
+      if (!workspaceId) return reply(res, 401, { error: 'Incorrect Vault password.' });
+      const sessionExpiresAt=issueSession(res,workspaceId,users);
+      return reply(res, 200, { authenticated: true, success:true, workspaceId, sessionExpiresAt, geminiConfigured:geminiAvailable(workspaceId) });
     }
-    const sessionExpiresAt=sessionExpiration(req,requiredPassword);
-    if (!sessionExpiresAt) return reply(res, 401, { error: 'Vault session expired. Unlock again.' });
-    if (req.query?.kind === 'file') return await handleFileVault(req,res,body,sessionExpiresAt,{redisCommand,stageImage,reply});
+    const session=workspaceSession(req,users);
+    if (!matchesWorkspace(req,session)) return reply(res, 401, { error: 'Vault session expired or workspace changed. Unlock again.' });
+    const {workspaceId,sessionExpiresAt}=session;
+    if (req.query?.kind === 'file') return await handleFileVault(workspaceId,req,res,body,sessionExpiresAt,{redisCommand,stageImage,reply});
     if (req.query?.kind === 'summary') {
       if (req.method !== 'GET') return reply(res,405,{error:'Summary is read-only.'});
-      return await imageSummary(res,sessionExpiresAt);
+      return await imageSummary(workspaceId,res,sessionExpiresAt);
     }
     const slot = Number(req.query?.slot);
     if (!Number.isInteger(slot) || slot < 1 || slot > MAX_SLOT) return reply(res, 400, { error: `Select a slot from 1 to ${MAX_SLOT}.` });
-    if (req.query?.kind === 'image') return await imageSlot(req,res,slot,body);
+    if (req.query?.kind === 'image') return await imageSlot(workspaceId,req,res,slot,body);
     if (req.query?.kind != null && req.query.kind !== 'text') return reply(res,400,{error:'Invalid slot type.'});
-    const key = KEY_PREFIX + slot;
+    const key = workspaceKey(workspaceId,KEY_PREFIX + slot);
     if (req.method === 'GET') {
       const raw = await redisCommand(['GET', key]);
       const draft = parseDraft(raw);

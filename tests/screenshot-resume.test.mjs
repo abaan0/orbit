@@ -8,7 +8,7 @@ function setup(){
   let now=1000,requests=0,locks=0;let release;
   const gate=new Promise(r=>{release=r;});
   const token='1'.repeat(40),expiresAt=50000;
-  const context={Date:{now:()=>now},Map,Set,AbortSignal,document:{visibilityState:'visible',getElementById:()=>({open:false,removeAttribute(){},textContent:''})},window:{OrbitSession:{localLock(){locks++;}}},fetch:async()=>{requests++;await gate;return {ok:true,json:async()=>({slot:1,index:1,revision:'a'.repeat(64),image:{name:'test.png',data:'data:image/png;base64,AAAA',syncToken:token,expiresAt}})};}};
+  const context={Date:{now:()=>now},Map,Set,AbortSignal,document:{visibilityState:'visible',getElementById:()=>({open:false,removeAttribute(){},textContent:''})},window:{OrbitSession:{headers:()=>({'X-Vault-Request':'1','X-Orbit-Workspace':'owner'}),localLock(){locks++;}}},fetch:async()=>{requests++;await gate;return {ok:true,json:async()=>({slot:1,index:1,revision:'a'.repeat(64),image:{name:'test.png',data:'data:image/png;base64,AAAA',syncToken:token,expiresAt}})};}};
   runInNewContext(source.slice(0,boundary)+`\nunlocked=true;ready=true;sessionDeadline=50000;globalThis.check={resumeRefresh,originalFor,clearSessionImages,state:()=>({ready,unlocked,busy,cacheBytes}),image:{target:1,index:1,syncToken:'${token}',expiresAt:${expiresAt}}};\n})();`,context);
   return {c:context.check,release,requests:()=>requests,locks:()=>locks,now:n=>{now=n;}};
 }

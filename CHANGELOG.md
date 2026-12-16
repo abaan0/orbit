@@ -1,3 +1,12 @@
+## v2.6.0
+
+- Password-only login maps to an owner or colleague workspace.
+- Owner keeps all original Redis keys; colleague receives separate Code, Screenshot and File Vault slots with isolated data, previews, metadata and usage.
+- Signed account-bound cookie, stale-account request checks, cross-tab locking and separate local chat storage. Previous sessions are invalidated.
+- Owner retains optional Copilot; colleague cannot reuse the owner's Gemini context. No new dependencies or paid services.
+- Explicit server environment settings required; see UPDATE_V2.6.0.md before deployment and retire older shared-password deployments.
+- 68 automated tests passing (including the preceding 60 baseline tests, adapted to the new authentication contract).
+
 ## v2.5.0
 
 - Keep the screenshot gallery and copy actions available across app switching; no automatic server refresh on foregrounding.

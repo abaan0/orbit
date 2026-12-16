@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="./workspace-nav.css">
   <link rel="stylesheet" href="./file-vault.css">
   <link rel="stylesheet" href="./code-compare.css">
-<script src="./workspace-session.js"></script>
+<script src="./workspace-session.js?v=2.6.0"></script>
 </head>
 <body data-locked>
   <div class="shell" id="workspaceShell" inert hidden>
@@ -38,7 +38,7 @@
       <div id="localStorageState" class="orbit-local-info" role="status">Opening local chat storage…</div>
       <div class="section-label">Recent conversations</div>
       <nav class="thread-list" id="threadList" aria-label="Conversations"></nav>
-      <div class="sidebar-footer"><div class="secure-dot"></div><div>Abdurrahman<small>(work)</small></div></div>
+      <div class="sidebar-footer"><div class="secure-dot"></div><div><span id="workspaceAccount">Abdurrahman</span><small id="workspaceAccountRole">(owner)</small></div></div>
     </aside>
     <main class="main">
       <header class="topbar">
@@ -132,9 +132,9 @@
     </div>
   </section>
   <div class="toast" id="toast" role="status" hidden></div>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2.6.0"></script>
   <script src="./pwa.js" defer></script>
-  <script src="./file-vault.js" defer></script>
+  <script src="./file-vault.js?v=2.6.0" defer></script>
   <script type="module" src="./code-compare-ui.js"></script>
   <script src="./workspace-nav.js" defer></script>
 </body>

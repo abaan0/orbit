@@ -21,7 +21,7 @@ function paint(){
 }
 async function request(method,query='',body,blob=false){
  const url='/api/vault'+(query?'?kind=file&'+query:'');
- const r=await fetch(url,{method,headers:{'X-Vault-Request':'1',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),credentials:'same-origin',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});
+ const r=await fetch(url,{method,headers:{...window.OrbitSession.headers(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),credentials:'same-origin',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});
  if(r.ok&&blob)return r.blob();
  const d=await r.json().catch(()=>({}));if(!r.ok){const e=Error(d.error||'Vault request failed.');e.status=r.status;throw e;}return d;
 }

@@ -1,9 +1,9 @@
-import {openChatStore,parseLegacy,LEGACY_KEY,DEFAULT_MODEL} from './chat-store.js';
+import {openChatStore,chatStorageKeys,parseLegacy,DEFAULT_MODEL} from './chat-store.js?v=2.6.0';
 import {createCodeBlock} from './code-viewer.js';
 const $ = id => document.getElementById(id);
 const $list=$('threadList'),$messages=$('messages'),$empty=$('emptyState'),$input=$('promptInput'),$send=$('sendBtn'),$toast=$('toast'),$overlay=$('authOverlay'),$error=$('errorBox');
 let chatAbort=null;
-let authenticated=false,geminiConfigured=false,threads=[],activeId=null,busy=false,initializing=true,toastTimer,store=null,renderedId=null,renderedMessages=[];
+let workspaceId=null,authenticated=false,geminiConfigured=false,threads=[],activeId=null,busy=false,initializing=true,toastTimer,store=null,renderedId=null,renderedMessages=[];
 const active=()=>threads.find(t=>t.id===activeId)||null;
 const id=()=>globalThis.crypto?.randomUUID?.()||`chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 function toast(msg){clearTimeout(toastTimer);$toast.textContent=msg;$toast.hidden=false;toastTimer=setTimeout(()=>{$toast.hidden=true;},2800);}
@@ -69,7 +69,7 @@ function render(){
 function setBusy(next){busy=next;for(const id of ['sendBtn','modelSelect','clearBtn','newChatBtn','attachBtn'])$(id).disabled=next||initializing;}
 async function sendMessage(message=$input.value){
   if(busy||initializing||!authenticated||!String(message).trim()){if(!authenticated)showAuth();return;}
-  if(!geminiConfigured){setError('Gemini is not configured. All vaults remain available.');return;}
+  if(!geminiConfigured){setError(workspaceId==='colleague'?'Copilot is available only to the owner. All vaults remain available.':'Gemini is not configured. All vaults remain available.');return;}
   const prompt=String(message).trim();if(prompt.length>500000){setError('Message is too long (maximum 500,000 characters).');return;}
   const t=active()||createThread();if(!t)return;
   const userMessage={role:'user',content:prompt};t.messages.push(userMessage);if(t.title==='New conversation')t.title=prompt.replace(/\s+/g,' ').slice(0,43);
@@ -78,7 +78,7 @@ async function sendMessage(message=$input.value){
   try{
     // The existing backend uses previousInteractionId. It never reads full history or previousKeySlot.
     chatAbort=new AbortController();
-    const r=await fetch('/api/chat',{signal:chatAbort.signal,method:'POST',headers:{'Content-Type':'application/json','X-Vault-Request':'1'},body:JSON.stringify({prompt,model:t.model,previousInteractionId:t.interactionId||null})});
+    const r=await fetch('/api/chat',{signal:chatAbort.signal,method:'POST',headers:{'Content-Type':'application/json',...window.OrbitSession.headers()},body:JSON.stringify({prompt,model:t.model,previousInteractionId:t.interactionId||null})});
     const data=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error([data.error,data.detail].filter(Boolean).join(' ')||`HTTP ${r.status}`),{status:r.status,websiteAuth:r.status===401&&data.error==='Orbit session expired.'});
     if(!authenticated)return;
     if(typeof data.reply!=='string'||!data.reply.trim())throw Error('No text was returned. Please retry.');
@@ -96,6 +96,9 @@ function showAuth(error=''){
   $('passwordInput').focus();
 }
 function unlockWorkspace(session){
+  workspaceId=session.workspaceId;
+  $('workspaceAccount').textContent=workspaceId==='owner'?'Abdurrahman':'Colleague';
+  $('workspaceAccountRole').textContent=workspaceId==='owner'?'(owner)':'(private workspace)';
   authenticated=true;geminiConfigured=session.geminiConfigured===true;$('passwordInput').value='';
   $overlay.hidden=true;$('workspaceShell').hidden=false;$('workspaceShell').inert=false;
   document.body.removeAttribute('data-locked');
@@ -121,13 +124,13 @@ $('modelSelect').addEventListener('change',event=>{const t=active();if(t&&t.mode
 $('menuBtn').addEventListener('click',()=>$('sidebar').classList.toggle('open'));for(const btn of document.querySelectorAll('[data-prompt]'))btn.addEventListener('click',()=>sendMessage(btn.dataset.prompt));
 async function initialize(){
   setBusy(false);$('localStorageState').textContent='Opening local chat storage…';
-  try{store=await openChatStore();if(!authenticated){store.close();store=null;return;}const state=await store.load();if(!authenticated)return;threads=state.threads;activeId=state.activeId;$('localStorageState').textContent='Chats stored on this device · IndexedDB';}
+  try{store=await openChatStore({workspaceId});if(!authenticated){store.close();store=null;return;}const state=await store.load();if(!authenticated)return;threads=state.threads;activeId=state.activeId;$('localStorageState').textContent='Chats stored on this device · IndexedDB';}
   catch(e){
     if(!authenticated)return;
     // A corrupt legacy record or blocked DB must not be overwritten. Allow viewing valid legacy chats,
     // but disable persistent writes until a reload succeeds if migration/read failed.
     store?.close();store=null;
-    try{const state=parseLegacy(localStorage.getItem(LEGACY_KEY));threads=state.threads;activeId=state.activeId;$('localStorageState').textContent='IndexedDB unavailable · legacy local storage';}
+    try{const state=parseLegacy(localStorage.getItem(chatStorageKeys(workspaceId).legacyKey));threads=state.threads;activeId=state.activeId;$('localStorageState').textContent='IndexedDB unavailable · legacy local storage';}
     catch{ $('localStorageState').textContent='Chat storage unavailable · old data preserved';initializing=false;setBusy(false);setError(e.message||'Could not open chat history.');storageUnavailable=true;render();return; }
     // Do not overwrite an existing IDB database with a fallback history if database initialization failed.
     storageUnavailable=true;$('localStorageState').textContent='Local storage unavailable · session only';setError('Existing saved chats were kept. New changes will not persist until IndexedDB is available. Reload after closing other Orbit tabs.');

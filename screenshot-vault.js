@@ -97,7 +97,7 @@ function updateCount(target,entries){
 }
 async function fetchSummary(){
  const started=performance.now();
- const r=await fetch('/api/vault?kind=summary',{headers:{'X-Vault-Request':'1'},cache:'no-store',credentials:'same-origin',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});
+ const r=await fetch('/api/vault?kind=summary',{headers:{...window.OrbitSession.headers()},cache:'no-store',credentials:'same-origin',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});
  const d=await r.json().catch(()=>null);
  if(!r.ok||!d){const e=Error(d?.error||'Usage request failed');e.status=r.status;throw e;}
  if(!Array.isArray(d.slots)||d.slots.length!==5||d.slots.some((s,i)=>s.slot!==i+1||!Array.isArray(s.entries)||s.entries.length>MAX||new Set(s.entries.map(e=>e.index)).size!==s.entries.length||s.entries.some(e=>!Number.isInteger(e.index)||e.index<1||e.index>MAX||!validToken(e.token)||!Number.isSafeInteger(e.expiresAt)||!Number.isSafeInteger(e.storedBytes)||e.storedBytes<1))||!Number.isSafeInteger(d.checkedAt)||!Number.isSafeInteger(d.textCount)||d.textCount<0||d.textCount>5||!Number.isSafeInteger(d.textBytes)||d.textBytes<0||!Number.isSafeInteger(d.redisRoundTripMs)||d.redisRoundTripMs<0)throw Error('Unexpected usage response');
@@ -121,7 +121,7 @@ function tile(image,index,isPending){
   el.append(img,heading,meta,copy,actions);$('gallery').append(el);
 }
 async function request(method,body=null,target=slot,index=1){
-  let r;try{r=await fetch('/api/vault?kind=image&slot='+target+'&index='+index,{method,headers:{'X-Vault-Request':'1',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'same-origin',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});}catch{throw Error('Network or timeout error. Pending images retained; load latest before retrying.');}
+  let r;try{r=await fetch('/api/vault?kind=image&slot='+target+'&index='+index,{method,headers:{...window.OrbitSession.headers(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'same-origin',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(40000):undefined});}catch{throw Error('Network or timeout error. Pending images retained; load latest before retrying.');}
   const d=await r.json().catch(()=>null);if(!r.ok||!d){const e=Error(d?.error||'Request failed ('+r.status+').');e.status=r.status;throw e;}return d;
 }
 function fail(e){if(e.status===401){clearSessionImages();window.OrbitSession.localLock();}else status(e.message||'Request failed. Pending images retained.','bad');}

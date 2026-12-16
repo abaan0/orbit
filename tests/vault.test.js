@@ -29,7 +29,9 @@ const limiter = 'orbit:vault:login-limit:v1';
 const password = 'test-only-a-long-random-password';
 before(() => {
   Date.now = () => actualNow()+clockOffset;
-  process.env.APP_PASSWORD = password;
+  process.env.ORBIT_OWNER_PASSWORD = password;
+  process.env.ORBIT_COLLEAGUE_PASSWORD = 'test-only-colleague-pass';
+  process.env.ORBIT_SESSION_SECRET = 'test-only-session-secret-'.repeat(3);
   delete process.env.VAULT_PASSWORD;
   delete process.env.VAULT_SESSION_SECRET;
   process.env.KV_REST_API_URL = 'https://mock-redis.invalid';
@@ -167,10 +169,10 @@ after(() => {
   for (const key of Object.keys(process.env)) if (!Object.hasOwn(originalEnv,key)) delete process.env[key];
   Object.assign(process.env,originalEnv);
 });
-async function call(method, {slot=1, cookie='', body, header=true, kind, index}={}) {
+async function call(method, {slot=1, cookie='', body, header=true, kind, index, workspaceId='owner', queryExtras={}}={}) {
   const headers = {}; const output = {};
   const res = {setHeader(k,v){headers[k.toLowerCase()] = v;},status(code){output.status=code;return this;},json(data){output.data=data;return this;}};
-  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),cookie},query:{slot,kind,index},body},res);
+  await handler({method,headers:{...(header?{'x-vault-request':'1'}:{}),...(workspaceId===null?{}:{'x-orbit-workspace':workspaceId}),cookie},query:{slot,kind,index,...queryExtras},body},res);
   return {...output,headers};
 }
 async function login(p=password) {
@@ -385,9 +387,9 @@ test('bulk clear is authenticated, atomic, conflict-safe and isolated to the sel
 });
 test('session changes when password changes; login attempts capped',async()=>{
   const cookie=(await login()).cookie;
-  process.env.APP_PASSWORD='a-different-test-password';
+  process.env.ORBIT_OWNER_PASSWORD='a-different-test-password';
   assert.equal((await call('GET',{cookie})).status,401);
-  process.env.APP_PASSWORD=password;
+  process.env.ORBIT_OWNER_PASSWORD=password;
   db.set(limiter,'15');
   assert.equal((await login()).status,429);
 });
@@ -403,7 +405,7 @@ test('event-driven refresh reuses unchanged images, fetches replacements, remove
   const token1='11111111-1111-4111-8111-111111111111', token2='22222222-2222-4222-8222-222222222222';
   const deadline=Date.now()+86400000;
   let entries=[{index:1,token:token1,expiresAt:deadline}];
-  const context={Date,Map,Set,AbortSignal,fetch:async(url)=>{
+  const context={Date,Map,Set,AbortSignal,window:{OrbitSession:{headers:()=>({'X-Vault-Request':'1','X-Orbit-Workspace':'owner'})}},fetch:async(url)=>{
     const index=url.split('index=')[1];calls.push(index);
     const entry=entries.find(e=>String(e.index)===index);
     const d=index==='list'?{slot:1,entries}:{slot:1,index:Number(index),revision:'a'.repeat(64),image:entry?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,storedBytes:123,syncToken:entry.token,expiresAt:entry.expiresAt}:null};
@@ -481,7 +483,7 @@ test('thumbnail gallery fetches no original until requested; originals cache acr
   const preview='data:image/jpeg;base64,/9j/2Q==';
   const entry=(index,tokenValue=token,expiresAt=deadline)=>({index,token:tokenValue,expiresAt,thumbnail:preview});
   const slots=[{slot:1,entries:[entry(1)]},{slot:2,entries:[entry(1,other)]},{slot:3,entries:[]},{slot:4,entries:[]},{slot:5,entries:[]}];
-  const context={Date:{now:()=>now},Map,Set,AbortSignal,document:{getElementById:()=>({open:false,removeAttribute(){},textContent:''})},fetch:async(url)=>{
+  const context={Date:{now:()=>now},Map,Set,AbortSignal,window:{OrbitSession:{headers:()=>({'X-Vault-Request':'1','X-Orbit-Workspace':'owner'})}},document:{getElementById:()=>({open:false,removeAttribute(){},textContent:''})},fetch:async(url)=>{
     const match=/slot=(\d+)&index=(\w+)/.exec(url),slot=Number(match[1]),index=match[2];calls.push([slot,index]);
     const entries=slots[slot-1].entries,e=entries.find(v=>String(v.index)===index);
     const data=index==='list'?{slot,entries}:{slot,index:Number(index),revision:'a'.repeat(64),image:e?{name:'sample.png',data:'data:image/png;base64,AAAA',bytes:3,storedBytes:123,syncToken:e.token,expiresAt:e.expiresAt}:null};return {ok:true,json:async()=>data};
@@ -519,4 +521,66 @@ test('thumbnail is stored separately, atomically, expires with original and is r
   const list=await call('GET',{cookie,kind,slot,index:'list'}),entry=list.data.entries.find(e=>e.index===index);assert.equal(entry.thumbnail,thumbnail);assert.equal(entry.revision,s.data.revision);assert.equal(expiry.get(thumbKey(slot,index)),s.data.expiresAt);assert.ok(!JSON.stringify(list.data).includes(data));
   const full=await call('GET',{cookie,kind,slot,index});assert.equal(full.data.image.data,data);
   assert.equal((await call('DELETE',{cookie,kind,slot,index,body:{revision:s.data.revision}})).status,200);assert.equal(get(thumbKey(slot,index)),null);
+});
+
+test('v2.6: original code remains owner-only; simultaneous saves to identical slot are isolated',async()=>{
+  db.delete(limiter);
+  const owner=(await login()).cookie, guest=(await login('test-only-colleague-pass')).cookie;
+  const slot=5,legacy=JSON.stringify({title:'Original owner data',code:'Owner legacy synthetic code',updatedAt:123456});
+  db.set(slotKey(slot),legacy);
+  const own=()=>call('GET',{cookie:owner,slot});
+  const other=()=>call('GET',{cookie:guest,slot,workspaceId:'colleague'});
+  assert.equal((await own()).data.code,'Owner legacy synthetic code');
+  assert.equal((await other()).data.revision,'empty');
+  assert.equal(db.get(slotKey(slot)),legacy);
+  const revision=(await own()).data.revision;
+  const [a,b]=await Promise.all([
+    call('PUT',{cookie:owner,slot,body:{revision,title:'Owner',code:'Owner new'}}),
+    call('PUT',{cookie:guest,workspaceId:'colleague',slot,body:{revision:'empty',title:'Guest',code:'Guest new'}})
+  ]);
+  assert.equal(a.status,200);assert.equal(b.status,200);
+  assert.equal((await own()).data.code,'Owner new');
+  assert.equal((await other()).data.code,'Guest new');
+  assert.equal(JSON.parse(db.get('orbit:workspace:colleague:'+slotKey(slot))).code,'Guest new');
+  // A stale tab or forged workspace selector cannot change the cookie identity.
+  for(const workspaceId of ['owner',null,'invalid']){
+    assert.equal((await call('GET',{cookie:guest,slot,workspaceId})).status,401);
+    assert.equal((await call('PUT',{cookie:guest,slot,workspaceId,body:{revision:a.data.revision,title:'Bad',code:'Bad'}})).status,401);
+  }
+  assert.equal((await call('GET',{cookie:guest,slot,workspaceId:'colleague',queryExtras:{workspaceId:'owner'}})).data.code,'Guest new');
+  assert.equal((await call('DELETE',{cookie:guest,slot,workspaceId:'colleague',body:{revision:a.data.revision,workspaceId:'owner'}})).status,409);
+  assert.equal((await call('DELETE',{cookie:guest,slot,workspaceId:'colleague',body:{revision:b.data.revision}})).status,200);
+  assert.equal((await own()).data.code,'Owner new');
+});
+test('v2.6: screenshot originals, thumbnails, metadata, bulk delete and usage are workspace-scoped',async()=>{
+  db.delete(limiter);
+  const owner=(await login()).cookie, guest=(await login('test-only-colleague-pass')).cookie;
+  const slot=5,index=10,kind='image';
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const thumbnail='data:image/jpeg;base64,/9j/2Q==';
+  const a=await call('PUT',{cookie:owner,kind,slot,index,body:{revision:'empty',name:'owner.png',data,thumbnail}});
+  assert.equal(a.status,200);
+  const ownerRaw=get(imageKey(slot,index)),ownerExpiry=expiry.get(imageKey(slot,index));
+  const guestReq=(method,more={})=>call(method,{cookie:guest,workspaceId:'colleague',kind,slot,index,...more});
+  assert.equal((await guestReq('GET')).data.image,null);
+  assert.deepEqual((await guestReq('GET',{index:'list'})).data.entries,[]);
+  const emptySummary=await call('GET',{cookie:guest,workspaceId:'colleague',kind:'summary'});
+  assert.equal(emptySummary.data.totalCount,0);
+  assert.equal(emptySummary.data.textCount,0);
+  const b=await guestReq('PUT',{body:{revision:'empty',name:'guest.png',data,thumbnail}});
+  assert.equal(b.status,200);
+  assert.equal((await guestReq('GET')).data.image.name,'guest.png');
+  const list=(await guestReq('GET',{index:'list'})).data.entries;
+  assert.equal(list.length,1);assert.equal(list[0].name,'guest.png');assert.equal(list[0].thumbnail,thumbnail);
+  const summary=await call('GET',{cookie:guest,workspaceId:'colleague',kind:'summary'});
+  assert.equal(summary.data.totalCount,1);
+  assert.equal(summary.data.slots[4].entries[0].token,b.data.syncToken);
+  assert.equal((await guestReq('DELETE',{body:{revision:a.data.revision}})).status,409);
+  assert.equal((await guestReq('DELETE',{index:'all',body:{entries:[{index,token:a.data.syncToken}]}})).status,409);
+  assert.equal((await guestReq('DELETE',{index:'all',body:{entries:[{index,token:b.data.syncToken}]}})).status,200);
+  assert.deepEqual(get(imageKey(slot,index)),ownerRaw);
+  assert.equal(expiry.get(imageKey(slot,index)),ownerExpiry);
+  assert.equal((await call('GET',{cookie:owner,kind,slot,index})).data.image.name,'owner.png');
+  assert.equal((await call('DELETE',{cookie:guest,workspaceId:'owner',kind,slot,index,body:{revision:a.data.revision}})).status,401);
+  assert.equal([...db.keys()].filter(k=>k.startsWith('orbit:workspace:colleague:')&&k.includes(':stage:')).length,0);
 });

@@ -17,17 +17,17 @@ export function parseLegacy(raw) {
 }
 const request = r => new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error('IndexedDB request failed'));});
 function complete(tx){return new Promise((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||Error('IndexedDB transaction aborted'));tx.onerror=()=>{};});}
-function openDB(factory){return new Promise((resolve,reject)=>{
-  const r=factory.open(DB_NAME,1);let settled=false;
+function openDB(factory,dbName){return new Promise((resolve,reject)=>{
+  const r=factory.open(dbName,1);let settled=false;
   r.onupgradeneeded=()=>{const db=r.result;db.createObjectStore('threads',{keyPath:'id'});db.createObjectStore('settings');};
   r.onerror=()=>{settled=true;reject(r.error||Error('IndexedDB unavailable'));};
   r.onblocked=()=>{settled=true;reject(Error('Close other Orbit tabs and reload to enable local storage.'));};
   r.onsuccess=()=>{if(settled){r.result.close();return;}settled=true;resolve(r.result);};
 });}
-async function migrate(db,storage){
+async function migrate(db,storage,legacyKey){
   // Check the migration marker inside the same write transaction as the import.
   // Remove old data only after a successful commit; do not overwrite an existing IDB record.
-  const raw=storage?.getItem(LEGACY_KEY)??null;
+  const raw=storage?.getItem(legacyKey)??null;
   const tx=db.transaction(['threads','settings'],'readwrite');const done=complete(tx);
   const settings=tx.objectStore('settings'),threads=tx.objectStore('threads');
   let imported=false,migrationError=null;
@@ -39,12 +39,18 @@ async function migrate(db,storage){
     settings.put(old.activeId,'activeId');settings.put(true,'migrated');imported=true;
   };
   try{await done;}catch(e){throw migrationError||e;}
-  if(imported&&raw!==null){try{if(storage.getItem(LEGACY_KEY)===raw)storage.removeItem(LEGACY_KEY);}catch{/* The backup is harmless if removal fails. */}}
+  if(imported&&raw!==null){try{if(storage.getItem(legacyKey)===raw)storage.removeItem(legacyKey);}catch{/* The backup is harmless if removal fails. */}}
 }
-export async function openChatStore({factory=globalThis.indexedDB,storage=globalThis.localStorage}={}){
+export function chatStorageKeys(workspaceId){
+  if(workspaceId==='owner')return {dbName:DB_NAME,legacyKey:LEGACY_KEY};
+  if(workspaceId==='colleague')return {dbName:DB_NAME+'-colleague',legacyKey:LEGACY_KEY+'-colleague'};
+  throw Error('Invalid workspace for chat storage.');
+}
+export async function openChatStore({factory=globalThis.indexedDB,storage=globalThis.localStorage,workspaceId}={}){
   if(!factory)throw Error('IndexedDB is unavailable.');
-  const db=await openDB(factory);
-  try{await migrate(db,storage);}catch(e){db.close();throw e;}
+  const {dbName,legacyKey}=chatStorageKeys(workspaceId);
+  const db=await openDB(factory,dbName);
+  try{await migrate(db,storage,legacyKey);}catch(e){db.close();throw e;}
   db.onversionchange=()=>db.close();
   let tail=Promise.resolve();
   // Each write is serialized, and each transaction touches only the changed conversation.

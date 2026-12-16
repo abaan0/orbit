@@ -1,4 +1,4 @@
-import { sessionExpiration } from '../lib/session.js';
+import { workspaceSession, matchesWorkspace } from '../lib/session.js';
 
 // Vercel duration is configured in vercel.json for this plain Node.js API route.
 const MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
@@ -16,7 +16,9 @@ export default async function handler(req, res) {
   const started = Date.now();
   if (req.method !== 'POST') return write(res, 405, { error: 'Only POST is supported.' });
   if(req.headers['x-vault-request']!=='1')return write(res,403,{error:'Refresh Orbit.'});
-  if(!sessionExpiration(req))return write(res,401,{error:'Orbit session expired.'});
+  const session=workspaceSession(req);
+  if(!matchesWorkspace(req,session))return write(res,401,{error:'Orbit session expired.'});
+  if(session.workspaceId!=='owner')return write(res,403,{error:'Copilot is available only to the owner. All Vaults are available.'});
   if(!process.env.GEMINI_API_KEY)return write(res,503,{error:'Gemini is not configured. The Vaults are still available.'});
 
   const { prompt, model, previousInteractionId } = req.body || {};
