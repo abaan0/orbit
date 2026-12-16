@@ -89,41 +89,17 @@
           <p>Orbit is an independent project currently in private preview. Public availability and updates will be announced here.</p>
         </div>
    <form class="auth-panel" id="authForm">
-  <h2 id="loginTitle">Stay in the loop</h2>
-
-  <p>Be the first to discover what's new with Orbit.
-    Check back for upcoming announcements and updates.</p>
-
-  <label for="emailInput">Email address</label>
-  <input
-    id="emailInput"
-    type="email"
-    autocomplete="email"
-    placeholder="Enter your email address"
-  />
-
-  <small id="previewNote">
-    Email registrations are not open yet.
-  </small>
-
-  <label for="passwordInput">Member access code</label>
-
-  <input
-    id="passwordInput"
-    type="text"
-    autocomplete="off"
-    spellcheck="false"
-    placeholder="Enter your access code"
-    required
-    maxlength="1024"
-  />
-
-  <p class="auth-error" id="authError" role="alert" hidden></p>
-
-  <button class="auth-submit" type="submit">
-    Continue
-  </button>
-</form>
+      <h2 id="loginTitle">Early access</h2>
+      <p>Already have an invitation? Enter your access code to continue.</p>
+      <label for="passwordInput">Access code</label>
+      <div class="orbit-access-field">
+        <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Your access code" required maxlength="1024" aria-describedby="previewNote" />
+        <button id="toggleAccessCode" type="button" aria-pressed="false" aria-label="Show access code">Show</button>
+      </div>
+      <p class="auth-error" id="authError" role="alert" hidden></p>
+      <button class="auth-submit" type="submit">Continue</button>
+      <small id="previewNote">Not invited yet? Orbit is not available publicly at this time. Check back for future updates.</small>
+    </form>
       </div>
       <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
     <noscript>JavaScript is required for private access.</noscript>
