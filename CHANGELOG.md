@@ -1,8 +1,8 @@
 ## v2.8.1
 
-- Download all saved screenshots from the selected slot in a single ZIP. Original image bytes and formats are preserved; pending uploads and other slots are excluded.
-- Count-aware button, preparation progress and download-request feedback. No partial archive is produced if a screenshot fails to load or expires during preparation.
-- ZIP generated locally in memory using existing authenticated screenshot requests. No new dependencies, environment variables, or server API changes. The existing network-only service worker is unchanged; the Screenshot Vault script URL is versioned.
+- Download all saved screenshots from the selected slot as individual image files, not an archive. Original image bytes and formats are preserved; pending uploads and other slots are excluded.
+- Count-aware button, preparation progress and download-request feedback. No downloads are started if a screenshot fails to load or expires during preparation. Browser multiple-download permission may be required.
+- Original image downloads use existing authenticated screenshot requests and local browser file URLs. No new dependencies, environment variables, or server API changes. The existing network-only service worker is unchanged; the Screenshot Vault script URL is versioned.
 
 ## v2.8.0
 

@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id), lockKey='orbit-vault-manually-locked-v1
 const MAX=10, maxBytes=2500000;
 const feedback=()=>typeof window!=='undefined'?window.OrbitFeedback:undefined;
 const copying=new WeakSet();
-const archiveUrls=new Set();
+const bulkDownloadUrls=new Set();
 let lastCheck=0, summary=null;
 let labelsAttached=false;
 function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('screenshots');}}
@@ -47,7 +47,7 @@ function scheduleExpiry(){
    cachePrune();pruneExpired();scheduleExpiry();
  },Math.max(1,Math.min(...times)-Date.now()));
 }
-function clearSessionImages(){revokeArchives();sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
+function clearSessionImages(){revokeBulkDownloads();sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
 const validRevision=r=>typeof r==='string'&&(r==='empty'||/^[a-f0-9]{64}$/.test(r));
 function status(message,type='') {
   $('status').textContent=message; $('status').className=type;
@@ -281,83 +281,69 @@ function imageFile(image) {
   for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
   return new File([bytes],image.name,{type});
 }
-// A ZIP using the standard "store" method: screenshots are already compressed.
-// No third-party scripts, re-encoding, uploads, or additional storage.
-function storedZip(entries){
-  const table=new Uint32Array(256);
-  for(let i=0;i<256;i++){
-    let c=i;for(let b=0;b<8;b++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);
-    table[i]=c>>>0;
-  }
-  const crc32=bytes=>{let c=0xffffffff;for(const b of bytes)c=table[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;};
-  const encoder=new TextEncoder(),parts=[],directory=[];let offset=0,dirSize=0;
-  for(const {name,bytes} of entries){
-    const filename=encoder.encode(name),crc=crc32(bytes),size=bytes.length;
-    const local=new Uint8Array(30),h=new DataView(local.buffer);
-    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);
-    h.setUint16(12,33,true); // DOS date: 1980-01-01, no invented capture date.
-    h.setUint32(14,crc,true);h.setUint32(18,size,true);h.setUint32(22,size,true);
-    h.setUint16(26,filename.length,true);
-    const central=new Uint8Array(46),d=new DataView(central.buffer);
-    d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);
-    d.setUint16(8,0x0800,true);d.setUint16(14,33,true);d.setUint32(16,crc,true);
-    d.setUint32(20,size,true);d.setUint32(24,size,true);d.setUint16(28,filename.length,true);
-    d.setUint32(42,offset,true);
-    parts.push(local,filename,bytes);directory.push(central,filename);
-    offset+=local.length+filename.length+size;dirSize+=central.length+filename.length;
-  }
-  const end=new Uint8Array(22),e=new DataView(end.buffer);
-  e.setUint32(0,0x06054b50,true);e.setUint16(8,entries.length,true);
-  e.setUint16(10,entries.length,true);e.setUint32(12,dirSize,true);e.setUint32(16,offset,true);
-  return new Blob([...parts,...directory,end],{type:'application/zip'});
+// Keep original filenames where possible, with a unique suffix for collisions.
+function bulkDownloadName(file,used){
+  const extensions={'image/png':['png'],'image/jpeg':['jpg','jpeg'],'image/webp':['webp']}[file.type];
+  if(!extensions)throw Error('Unsupported screenshot format.');
+  let name=file.name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g,'_').replace(/^[. ]+|[. ]+$/g,'')||'screenshot';
+  const lastDot=name.lastIndexOf('.');
+  let stem=lastDot>0?name.slice(0,lastDot):name;
+  let ext=lastDot>0?name.slice(lastDot+1):'';
+  if(!extensions.includes(ext.toLowerCase()))ext=extensions[0];
+  stem=stem.replace(/[. ]+$/g,'')||'screenshot';
+  if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem.split('.')[0]))stem='_'+stem;
+  name=stem+'.'+ext;
+  for(let suffix=2;used.has(name.toLowerCase());suffix++)name=stem+' ('+suffix+').'+ext;
+  used.add(name.toLowerCase());
+  return name;
 }
-function archiveName(index,file){
-  const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[file.type];
-  if(!ext)throw Error('Unsupported screenshot format.');
-  // Strip path separators, control characters and Windows-reserved characters.
-  // An index prefix also avoids collisions between identical original names.
-  const stem=Array.from(file.name.replace(/\.[^.]*$/,'').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g,'_').replace(/^[. ]+|[. ]+$/g,'')).slice(0,100).join('')||'screenshot';
-  return String(index).padStart(2,'0')+'-'+stem+'.'+ext;
-}
-function revokeArchive(url){if(archiveUrls.delete(url))URL.revokeObjectURL(url);}
-function revokeArchives(){for(const url of archiveUrls)revokeArchive(url);}
+function revokeBulkDownload(url){if(bulkDownloadUrls.delete(url))URL.revokeObjectURL(url);}
+function revokeBulkDownloads(){for(const url of bulkDownloadUrls)revokeBulkDownload(url);}
 async function downloadAll(){
   if(busy||!unlocked||!ready)return;
   pruneExpired();
   if(!saved.size||!usable(saved.values().next().value))return;
   const target=slot,epoch=sessionEpoch,images=[...saved].sort((a,b)=>a[0]-b[0]);
-  const button=$('downloadAll'),entries=[];
+  const button=$('downloadAll'),entries=[],used=new Set();
   function ensureActive(){
     if(sessionDeadline&&sessionDeadline<=Date.now()){clearSessionImages();window.OrbitSession.localLock();}
     if(epoch!==sessionEpoch||!unlocked||slot!==target)throw Error('Vault locked or slot changed.');
     if(images.some(([,image])=>expired(image)))throw Error('A screenshot expired. Load latest and try again.');
   }
   feedback()?.clear?.(button);working(true);
-  let error=null;
+  let error=null,requested=0;
   try{
-    for(const [index,image] of images){
+    // Prepare originals before starting downloads so a failed fetch never starts a partial batch.
+    for(const [,image] of images){
       ensureActive();
       const progress='Preparing '+(entries.length+1)+'/'+images.length+'…';
       button.textContent=progress;button.setAttribute('aria-busy','true');status(progress);
       const full=await originalFor(image);ensureActive();
       const file=imageFile(full);
-      const bytes=new Uint8Array(await file.arrayBuffer());ensureActive();
-      if(!bytes.length||bytes.length>maxBytes)throw Error('Unexpected screenshot size. Load latest and try again.');
-      entries.push({name:archiveName(index,file),bytes});
+      if(!file.size||file.size>maxBytes)throw Error('Unexpected screenshot size. Load latest and try again.');
+      entries.push({name:bulkDownloadName(file,used),file});
     }
-    const zip=storedZip(entries);ensureActive();
-    const url=URL.createObjectURL(zip);archiveUrls.add(url);
-    try{
-      const a=document.createElement('a');a.href=url;a.download='Orbit-slot-'+target+'-screenshots.zip';
-      document.body.append(a);try{a.click();}finally{a.remove();}
-      setTimeout(()=>revokeArchive(url),30000);
-    }catch(e){revokeArchive(url);throw e;}
+    ensureActive();
+    // One native download per original File, with no archive or re-encoding.
+    // Browser download permissions still apply; clicking a link is a request, not proof of a saved file.
+    for(const {name,file} of entries){
+      ensureActive();
+      const url=URL.createObjectURL(file);bulkDownloadUrls.add(url);
+      try{
+        const a=document.createElement('a');a.href=url;a.download=name;
+        document.body.append(a);try{a.click();requested++;}finally{a.remove();}
+        setTimeout(()=>revokeBulkDownload(url),30000);
+      }catch(e){revokeBulkDownload(url);throw e;}
+    }
   }catch(e){error=e;if(epoch===sessionEpoch&&unlocked)fail(e);}
   finally{button.removeAttribute('aria-busy');working(false);}
   if(epoch!==sessionEpoch||!unlocked)return;
-  if(error){feedback()?.done(button,'Try again',error.message||'ZIP download failed.','error');return;}
-  const message=entries.length+' screenshot(s): ZIP download requested.';
-  status(message,'good');feedback()?.done(button,'✓ ZIP requested',message);
+  if(error){
+    const message=(requested?requested+' of '+images.length+' downloads requested. ':'')+(error.message||'Download failed.');
+    status(message,'bad');feedback()?.done(button,'Try again',message,'error');return;
+  }
+  const message=requested+' download'+(requested===1?'':'s')+' requested. Allow multiple downloads if prompted.';
+  status(message,'good');feedback()?.done(button,'✓ Requested '+requested,message);
 }
 function pngBlob(file) {
   // Clipboard image support is most consistent with PNG; original storage is unchanged.
@@ -407,6 +393,6 @@ document.addEventListener('visibilitychange',resumeRefresh);
 document.addEventListener('orbit:workspace-open',refreshOnWorkspaceOpen);
 window.addEventListener('pageshow',e=>{if(e.persisted)resumeRefresh();});
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1'){clearSessionImages();paint();status('Vault locked. Pending screenshots retained in this tab.');}});
-window.addEventListener('pagehide',e=>{if(!e.persisted){revokeArchives();sessionEpoch++;inFlightOriginals.clear();cacheClear();}});
+window.addEventListener('pagehide',e=>{if(!e.persisted){revokeBulkDownloads();sessionEpoch++;inFlightOriginals.clear();cacheClear();}});
 window.addEventListener('beforeunload',e=>{if(pending.length||busy){e.preventDefault();e.returnValue='';}});paint();start();
 })();
