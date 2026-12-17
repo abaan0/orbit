@@ -4,6 +4,7 @@ const $=id=>document.getElementById(id), lockKey='orbit-vault-manually-locked-v1
 const MAX=10, maxBytes=2500000;
 const feedback=()=>typeof window!=='undefined'?window.OrbitFeedback:undefined;
 const copying=new WeakSet();
+const archiveUrls=new Set();
 let lastCheck=0, summary=null;
 let labelsAttached=false;
 function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('screenshots');}}
@@ -46,7 +47,7 @@ function scheduleExpiry(){
    cachePrune();pruneExpired();scheduleExpiry();
  },Math.max(1,Math.min(...times)-Date.now()));
 }
-function clearSessionImages(){sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
+function clearSessionImages(){revokeArchives();sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
 const validRevision=r=>typeof r==='string'&&(r==='empty'||/^[a-f0-9]{64}$/.test(r));
 function status(message,type='') {
   $('status').textContent=message; $('status').className=type;
@@ -66,6 +67,11 @@ function paint(){
   $('choose').disabled=busy||!unlocked||!ready||saved.size+pending.length>=MAX;
   $('upload').disabled=busy||!unlocked||!ready||!pending.length;
   $('reload').disabled=busy||!unlocked;$('discard').disabled=busy||!pending.length;
+  const downloadAllButton=$('downloadAll');
+  if(downloadAllButton){
+    downloadAllButton.disabled=busy||!unlocked||!ready||!saved.size;
+    if(!busy){feedback()?.clear?.(downloadAllButton);downloadAllButton.textContent='Download all'+(saved.size?' ('+saved.size+')':'');}
+  }
   $('deleteAll').disabled=busy||!unlocked||!ready||!saved.size;
   $('deleteAll').textContent=`Delete all screenshots${saved.size?' ('+saved.size+')':''}`;
   $('lock').disabled=busy||!unlocked;$('unlock').disabled=busy;$('password').disabled=busy;
@@ -177,7 +183,7 @@ function refreshOnWorkspaceOpen(){
  if(Date.now()-lastCheck>=10000)void load(slot);
 }
 // Prefetch only the next saved screenshot after a successful copy. No polling,
-// no disk storage and no bulk download; the existing bounded LRU owns it.
+// no disk storage; the existing bounded LRU owns it.
 function prepareNext(image){
  if(!unlocked||busy||expired(image)||image.target!==slot||document.visibilityState!=='visible')return;
  if(sessionDeadline&&sessionDeadline<=Date.now())return;
@@ -275,6 +281,84 @@ function imageFile(image) {
   for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
   return new File([bytes],image.name,{type});
 }
+// A ZIP using the standard "store" method: screenshots are already compressed.
+// No third-party scripts, re-encoding, uploads, or additional storage.
+function storedZip(entries){
+  const table=new Uint32Array(256);
+  for(let i=0;i<256;i++){
+    let c=i;for(let b=0;b<8;b++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);
+    table[i]=c>>>0;
+  }
+  const crc32=bytes=>{let c=0xffffffff;for(const b of bytes)c=table[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;};
+  const encoder=new TextEncoder(),parts=[],directory=[];let offset=0,dirSize=0;
+  for(const {name,bytes} of entries){
+    const filename=encoder.encode(name),crc=crc32(bytes),size=bytes.length;
+    const local=new Uint8Array(30),h=new DataView(local.buffer);
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);
+    h.setUint16(12,33,true); // DOS date: 1980-01-01, no invented capture date.
+    h.setUint32(14,crc,true);h.setUint32(18,size,true);h.setUint32(22,size,true);
+    h.setUint16(26,filename.length,true);
+    const central=new Uint8Array(46),d=new DataView(central.buffer);
+    d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);
+    d.setUint16(8,0x0800,true);d.setUint16(14,33,true);d.setUint32(16,crc,true);
+    d.setUint32(20,size,true);d.setUint32(24,size,true);d.setUint16(28,filename.length,true);
+    d.setUint32(42,offset,true);
+    parts.push(local,filename,bytes);directory.push(central,filename);
+    offset+=local.length+filename.length+size;dirSize+=central.length+filename.length;
+  }
+  const end=new Uint8Array(22),e=new DataView(end.buffer);
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,entries.length,true);
+  e.setUint16(10,entries.length,true);e.setUint32(12,dirSize,true);e.setUint32(16,offset,true);
+  return new Blob([...parts,...directory,end],{type:'application/zip'});
+}
+function archiveName(index,file){
+  const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[file.type];
+  if(!ext)throw Error('Unsupported screenshot format.');
+  // Strip path separators, control characters and Windows-reserved characters.
+  // An index prefix also avoids collisions between identical original names.
+  const stem=Array.from(file.name.replace(/\.[^.]*$/,'').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g,'_').replace(/^[. ]+|[. ]+$/g,'')).slice(0,100).join('')||'screenshot';
+  return String(index).padStart(2,'0')+'-'+stem+'.'+ext;
+}
+function revokeArchive(url){if(archiveUrls.delete(url))URL.revokeObjectURL(url);}
+function revokeArchives(){for(const url of archiveUrls)revokeArchive(url);}
+async function downloadAll(){
+  if(busy||!unlocked||!ready)return;
+  pruneExpired();
+  if(!saved.size||!usable(saved.values().next().value))return;
+  const target=slot,epoch=sessionEpoch,images=[...saved].sort((a,b)=>a[0]-b[0]);
+  const button=$('downloadAll'),entries=[];
+  function ensureActive(){
+    if(sessionDeadline&&sessionDeadline<=Date.now()){clearSessionImages();window.OrbitSession.localLock();}
+    if(epoch!==sessionEpoch||!unlocked||slot!==target)throw Error('Vault locked or slot changed.');
+    if(images.some(([,image])=>expired(image)))throw Error('A screenshot expired. Load latest and try again.');
+  }
+  feedback()?.clear?.(button);working(true);
+  let error=null;
+  try{
+    for(const [index,image] of images){
+      ensureActive();
+      const progress='Preparing '+(entries.length+1)+'/'+images.length+'…';
+      button.textContent=progress;button.setAttribute('aria-busy','true');status(progress);
+      const full=await originalFor(image);ensureActive();
+      const file=imageFile(full);
+      const bytes=new Uint8Array(await file.arrayBuffer());ensureActive();
+      if(!bytes.length||bytes.length>maxBytes)throw Error('Unexpected screenshot size. Load latest and try again.');
+      entries.push({name:archiveName(index,file),bytes});
+    }
+    const zip=storedZip(entries);ensureActive();
+    const url=URL.createObjectURL(zip);archiveUrls.add(url);
+    try{
+      const a=document.createElement('a');a.href=url;a.download='Orbit-slot-'+target+'-screenshots.zip';
+      document.body.append(a);try{a.click();}finally{a.remove();}
+      setTimeout(()=>revokeArchive(url),30000);
+    }catch(e){revokeArchive(url);throw e;}
+  }catch(e){error=e;if(epoch===sessionEpoch&&unlocked)fail(e);}
+  finally{button.removeAttribute('aria-busy');working(false);}
+  if(epoch!==sessionEpoch||!unlocked)return;
+  if(error){feedback()?.done(button,'Try again',error.message||'ZIP download failed.','error');return;}
+  const message=entries.length+' screenshot(s): ZIP download requested.';
+  status(message,'good');feedback()?.done(button,'✓ ZIP requested',message);
+}
 function pngBlob(file) {
   // Clipboard image support is most consistent with PNG; original storage is unchanged.
   if(file.type==='image/png')return Promise.resolve(file);
@@ -314,7 +398,7 @@ function lock(){return window.OrbitSession.lock();}
 if(typeof window!=='undefined'){window.OrbitHasPending=()=>pending.length>0||busy;window.OrbitClearLocal=()=>{clearSessionImages();pending=[];feedback()?.reset();paint();};}
 $('login').onsubmit=e=>{e.preventDefault();login($('password').value);};
 for(const b of document.querySelectorAll('[data-slot]'))b.onclick=()=>{if(Number(b.dataset.slot)!==slot||!ready)load(Number(b.dataset.slot));};
-$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('reload').onclick=()=>load(slot,true);$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
+$('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('downloadAll').onclick=downloadAll;$('reload').onclick=()=>load(slot,true);$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
 $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{if(!$('viewer').open){$('viewerImage').removeAttribute('src');viewerImage=null;}});
 $('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title,$('viewerCopy'));};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title,$('viewerShare'));};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image,$('viewerDownload'));};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});
@@ -323,6 +407,6 @@ document.addEventListener('visibilitychange',resumeRefresh);
 document.addEventListener('orbit:workspace-open',refreshOnWorkspaceOpen);
 window.addEventListener('pageshow',e=>{if(e.persisted)resumeRefresh();});
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1'){clearSessionImages();paint();status('Vault locked. Pending screenshots retained in this tab.');}});
-window.addEventListener('pagehide',e=>{if(!e.persisted){sessionEpoch++;inFlightOriginals.clear();cacheClear();}});
+window.addEventListener('pagehide',e=>{if(!e.persisted){revokeArchives();sessionEpoch++;inFlightOriginals.clear();cacheClear();}});
 window.addEventListener('beforeunload',e=>{if(pending.length||busy){e.preventDefault();e.returnValue='';}});paint();start();
 })();

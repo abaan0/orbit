@@ -1,3 +1,9 @@
+## v2.8.1
+
+- Download all saved screenshots from the selected slot in a single ZIP. Original image bytes and formats are preserved; pending uploads and other slots are excluded.
+- Count-aware button, preparation progress and download-request feedback. No partial archive is produced if a screenshot fails to load or expires during preparation.
+- ZIP generated locally in memory using existing authenticated screenshot requests. No new dependencies, environment variables, or server API changes. The existing network-only service worker is unchanged; the Screenshot Vault script URL is versioned.
+
 ## v2.8.0
 
 - Code Vault is the default landing view after authentication; choose an alternative opening page or remember the last section on the current device in Workspace settings.
