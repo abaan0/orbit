@@ -31,7 +31,7 @@ function setup({failure,gate,empty=false,ten=false,clickFailure=0}={}){
     slot=3;unlocked=true;ready=true;sessionDeadline=50000;saved=new Map(initial);
     pending=[{name:'pending.png',data:'data:image/png;base64,YQ=='}];
     tile=()=>{};paintUsage=()=>{};
-    globalThis.control={downloadAll,bulkDownloadName,clearSessionImages,paint,selectedImages,deleteSelectedImages,reconcileSelection,toggleAllImages,replace:(i,img)=>saved.set(i,img),state:()=>({saved:saved.size,pending:pending.length,busy,unlocked})};
+    globalThis.control={nextCopy,viewerSequence,viewerPosition,markCopied:i=>{lastCopiedIndex=i;paintNext();},setViewer:image=>{viewerImage={image};},downloadAll,bulkDownloadName,clearSessionImages,paint,selectedImages,deleteSelectedImages,reconcileSelection,toggleAllImages,replace:(i,img)=>saved.set(i,img),state:()=>({saved:saved.size,pending:pending.length,busy,unlocked})};
   })();`,context);
   context.control.paint();
   return {c:context.control,requests,downloads,blobs,revoked,feedback,get,locks:()=>locks,now:n=>{now=n;}};
@@ -81,7 +81,7 @@ test('unauthorized original locks the workspace rather than downloading',async()
 });
 test('screenshot page has bulk control and a new script URL without service worker storage',()=>{
   const html=readFileSync(new URL('../screenshots.html',import.meta.url),'utf8'),sw=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
-  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.9\.0/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
+  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.10\.0/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
 });
 
 test('selected screenshot download excludes all unselected and pending images',async()=>{
@@ -100,4 +100,10 @@ test('selected delete uses only chosen current revision and preserves pending sc
 });
 test('lock clears screenshot selection and prevents selected requests',async()=>{
  const a=setup();a.c.selectedImages.set(5,'a'.repeat(40));a.c.clearSessionImages();await a.c.downloadAll(true);assert.equal(a.c.selectedImages.size,0);assert.equal(a.requests.length,0);
+});
+
+test('copy-next order skips missing screenshots and viewer navigation includes only current slot',()=>{
+ const a=setup();assert.equal(a.c.nextCopy()[0],2);a.c.markCopied(2);assert.equal(a.c.nextCopy()[0],5);a.c.markCopied(5);assert.equal(a.c.nextCopy()[0],8);a.c.markCopied(8);assert.equal(a.c.nextCopy(),undefined);
+ assert.equal(a.get('copyNextImage').textContent,'Restart copying');
+ const list=a.c.viewerSequence();assert.equal(list.length,4);assert.equal(list[0].title,'Screenshot 2');assert.equal(list[3].title,'Pending 1');
 });

@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="./orbit-v2.css?v=2.8.0" />
   <link rel="stylesheet" href="./workspace-nav.css?v=2.8.0">
 <link rel="stylesheet" href="./workspace-settings.css?v=2.8.0">
-  <link rel="stylesheet" href="./file-vault.css?v=2.9.0">
+  <link rel="stylesheet" href="./file-vault.css?v=2.10.0">
   <link rel="stylesheet" href="./code-compare.css">
 <script src="./workspace-session.js?v=2.8.0"></script>
 <script src="./workspace-preferences.js?v=2.8.0"></script>
@@ -144,6 +144,7 @@
             <button type="button" id="fvDownloadSelected" disabled>Download selected</button>
             <button type="button" id="fvDeleteSelected" class="fv-delete" disabled>Delete selected</button>
           </div>
+          <div id="fvBatch" class="fv-batch" hidden></div>
           <div class="fv-table-head" aria-hidden="true"><span>File</span><span>Size</span><span>Expires</span><span>Actions</span></div>
           <div id="fvList" class="fv-list"></div>
         </section>
@@ -191,6 +192,7 @@
         </div>
         <p class="os-note">Leave a name blank to restore its number. Renaming never moves or deletes saved content. Avoid putting sensitive information in slot names.</p>
         <div class="os-actions"><button type="submit" id="osSave" class="os-primary" disabled>Save settings</button><button type="button" id="osReload">Reload settings</button><button type="button" id="osReset" disabled>Restore defaults</button></div>
+        <section class="os-card"><h2>Keyboard shortcuts</h2><p>Outside text fields, press G then a key within 1.6 seconds.</p><p>1 Code · 2 Screenshots · 3 Files · 4 Compare · 5 Usage · 6 Copilot · 7 Settings</p><p>In Code Vault: G then S save, C copy, R reload, D download. Ctrl+S saves while editing.</p></section>
         <p id="osStatus" role="status" aria-live="polite">Loading settings…</p>
       </form>
     </div>
@@ -198,9 +200,9 @@
   <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="./app.js?v=2.8.0"></script>
   <script src="./pwa.js" defer></script>
-  <script src="./file-vault.js?v=2.9.0" defer></script>
+  <script src="./file-vault.js?v=2.10.0" defer></script>
   <script type="module" src="./code-compare-ui.js?v=2.8.0"></script>
   <script src="./workspace-settings.js?v=2.8.0" defer></script>
-  <script src="./workspace-nav.js?v=2.8.0" defer></script>
+  <script src="./workspace-nav.js?v=2.10.0" defer></script>
 </body>
 </html>

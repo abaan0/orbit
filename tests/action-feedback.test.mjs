@@ -61,7 +61,7 @@ test('Code Vault copy gives button-level feedback; rejects clipboard failure wit
  const s=html.match(/<script>\s*\(\(\) => \{[\s\S]*?<\/script>/)[0].replace(/^<script>\s*/,'').replace(/<\/script>$/,'');
  const boundary=s.indexOf("$('authForm').addEventListener");
  const elements=new Map(),events=[];let fail=false,selected=false,release;
- const get=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',classList:{toggle(){}},setAttribute(){},focus(){},select(){selected=true;}});return elements.get(id);};
+ const get=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',dataset:{},classList:{toggle(){}},setAttribute(){},focus(){},select(){selected=true;}});return elements.get(id);};
  const window={OrbitFeedback:{label(_b,t){events.push(t);},done(_b,t,_m,type){events.push([t,type]);},reset(){}},OrbitSession:{}};
  const context={window,document:{getElementById:get,querySelectorAll:()=>[]},sessionStorage:{getItem:()=>null},navigator:{clipboard:{writeText:async()=>{if(fail)throw Error('blocked');await new Promise(r=>{release=r;});}}},Date,Blob};
  vm.runInNewContext(s.slice(0,boundary)+"\nunlocked=true;ready=true;globalThis.copy=copy;\n})();",context);

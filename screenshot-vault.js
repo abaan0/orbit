@@ -9,9 +9,35 @@ function reconcileSelection(){for(const [index,token] of selectedImages){const i
 function paintSelection(){reconcileSelection();const all=$('selectAllImages'),count=selectedImages.size;all.checked=!!saved.size&&count===saved.size;all.indeterminate=count>0&&count<saved.size;all.disabled=busy||!unlocked||!ready||!saved.size;$('selectedImageCount').textContent=count+' selected';for(const id of ['downloadSelectedImages','deleteSelectedImages'])$(id).disabled=busy||!unlocked||!ready||!count;if(!busy){const button=$('downloadSelectedImages');feedback()?.clear?.(button);button.textContent='Download selected';}}
 function toggleAllImages(){if(busy||!unlocked||!ready)return;selectedImages.clear();if($('selectAllImages').checked){for(const [i,image] of saved)if(!expired(image))selectedImages.set(i,image.syncToken);}paint();}
 
-let lastCheck=0, summary=null;
+let lastCheck=0, summary=null, lastCopiedIndex=0, copyNextBusy=false, fileUsage=null, fileUsageTime=0, usageBusy=false, usageTimer=null;
+function savedSequence(){return [...saved].filter(([,img])=>!expired(img)).sort((a,b)=>a[0]-b[0]);}
+function nextCopy(){return savedSequence().find(([i])=>i>lastCopiedIndex);}
+function paintNext(){
+ const button=$('copyNextImage');if(!button)return;
+ if(!copyNextBusy)feedback()?.clear?.(button);const next=nextCopy();button.disabled=busy||copyNextBusy||!unlocked||!ready||!saved.size;
+ button.textContent=next?'Copy next · Screenshot '+next[0]:'Restart copying';
+}
+function viewerSequence(){return [...savedSequence().map(([i,image])=>({image,title:'Screenshot '+i})),...pending.map((image,i)=>({image,title:'Pending '+(i+1)}))];}
+function viewerPosition(list){return list.findIndex(x=>x.image===viewerImage?.image||(x.image.syncToken&&x.image.syncToken===viewerImage?.image.syncToken)||(!x.image.syncToken&&x.image.data===viewerImage?.image.data));}
+function paintViewerNav(){const list=viewerSequence(),i=viewerPosition(list);if($('viewerPrevious'))$('viewerPrevious').disabled=busy||i<=0;if($('viewerNext'))$('viewerNext').disabled=busy||i<0||i>=list.length-1;}
+function moveViewer(delta){const list=viewerSequence(),i=viewerPosition(list),next=list[i+delta];if(i>=0&&next)void openImage(next.image,next.title);}
+function usageVisible(){return document.documentElement?.hasAttribute?.('data-orbit-usage')||(typeof location!=='undefined'&&location.hash==='#usage');}
+function localUsage(){
+ if($('usageSession')){const mins=Math.max(0,Math.ceil((sessionDeadline-Date.now())/60000));$('usageSession').textContent=unlocked&&sessionDeadline?Math.floor(mins/60)+'h '+mins%60+'m':'—';}
+ if($('usageConnection'))$('usageConnection').textContent=typeof navigator==='undefined'?'—':navigator.onLine===false?'Offline':'Online (browser)';
+}
+async function refreshFileUsage(){
+ if(!unlocked||usageBusy)return;usageBusy=true;const epoch=sessionEpoch;fileUsage=null;paintUsage();
+ try{const r=await fetch('/api/vault?kind=file&slot=list',{headers:window.OrbitSession.headers(),credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000)});
+ if(r.status===401){if(epoch===sessionEpoch)fail(Object.assign(Error('Sign in again'),{status:401}));return;}
+ const d=await r.json();if(!r.ok||!Array.isArray(d.files)||d.files.length>5||d.files.some(f=>!Number.isSafeInteger(f.bytes)||f.bytes<1||!Number.isSafeInteger(f.expiresAt)))throw Error('Invalid file list');
+ if(epoch===sessionEpoch&&unlocked){fileUsage=d.files;fileUsageTime=Date.now();paintUsage();}
+ }catch{if(epoch===sessionEpoch&&unlocked){fileUsage=null;paintUsage();}}finally{if(epoch===sessionEpoch)usageBusy=false;}
+}
+function usageOpened(){if(usageTimer!==null)clearTimeout(usageTimer);localUsage();if(usageVisible()&&unlocked){const tick=()=>{if(!usageVisible()||!unlocked){usageTimer=null;return;}localUsage();usageTimer=setTimeout(tick,30000);};usageTimer=setTimeout(tick,30000);if(!fileUsage||Date.now()-fileUsageTime>10000)void refreshFileUsage();}}
+
 let labelsAttached=false;
-function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('screenshots');}}
+function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('screenshots');try{const compact=localStorage.getItem('orbit-gallery-compact:'+window.OrbitSession.workspaceId())==='true';$('galleryCompact').setAttribute('aria-pressed',String(compact));$('gallery').classList.toggle('compact',compact);}catch{}}}
 let slot=1, saved=new Map(), pending=[], busy=false, unlocked=false, ready=false, viewerImage=null;
 // Session-only LRU cache. Count data URLs as two bytes per character, plus
 // a small allowance for metadata. The active gallery/pending files and decoded
@@ -51,7 +77,7 @@ function scheduleExpiry(){
    cachePrune();pruneExpired();scheduleExpiry();
  },Math.max(1,Math.min(...times)-Date.now()));
 }
-function clearSessionImages(){revokeBulkDownloads();sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();selectedImages.clear();inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
+function clearSessionImages(){revokeBulkDownloads();sessionEpoch++;sessionDeadline=0;unlocked=false;ready=false;saved.clear();selectedImages.clear();lastCopiedIndex=0;fileUsage=null;fileUsageTime=0;usageBusy=false;if(usageTimer!==null){clearTimeout(usageTimer);usageTimer=null;}inFlightOriginals.clear();cacheClear();summary=null;closeViewer();}
 const validRevision=r=>typeof r==='string'&&(r==='empty'||/^[a-f0-9]{64}$/.test(r));
 function status(message,type='') {
   $('status').textContent=message; $('status').className=type;
@@ -76,7 +102,7 @@ function paint(){
     downloadAllButton.disabled=busy||!unlocked||!ready||!saved.size;
     if(!busy){feedback()?.clear?.(downloadAllButton);downloadAllButton.textContent='Download all'+(saved.size?' ('+saved.size+')':'');}
   }
-  paintSelection();
+  paintSelection();paintNext();paintViewerNav();
   $('deleteAll').disabled=busy||!unlocked||!ready||!saved.size;
   $('deleteAll').textContent=`Delete all screenshots${saved.size?' ('+saved.size+')':''}`;
   $('lock').disabled=busy||!unlocked;$('unlock').disabled=busy;$('password').disabled=busy;
@@ -103,6 +129,8 @@ function paintUsage(){
   $('usageGemini').textContent=info?(info.geminiConfigured?'Configured':'Not configured'):'—';
   $('usageRedisLatency').textContent=info?info.redisRoundTripMs+' ms':'—';
   $('usageRedis').textContent=info?(info.stale?'Last check only':'Online'):'Not checked';
+  if($('usageFiles')){const files=(fileUsage||[]).filter(f=>f.expiresAt>Date.now());$('usageFiles').textContent=fileUsage?files.length+'/5 · '+(files.reduce((n,f)=>n+f.bytes,0)/1000000).toFixed(2)+' MB (at '+new Date(fileUsageTime).toLocaleTimeString()+')':'Not checked';}
+  localUsage();
   $('usageChecked').textContent=info?'Last checked: '+new Date(info.checkedAt).toLocaleString()+(info.stale?' · refresh for current usage':''):'Load the Vault to check usage.';
 }
 function setSummaryDirty(){if(summary)summary.stale=true;syncLabel('Changes saved · Load latest to refresh usage');}
@@ -215,7 +243,7 @@ async function load(target=slot,manual=false){
     if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');
     if(switching||(viewerImage&&viewerImage.image.syncToken&&![...next.values()].some(e=>e.syncToken===viewerImage.image.syncToken)))closeViewer();
     summary=nextSummary;sessionDeadline=nextSummary.deadline;
-    if(switching){pending=[];selectedImages.clear();}
+    if(switching){pending=[];selectedImages.clear();lastCopiedIndex=0;}
     else {
       // Resolve an upload whose response was lost without creating a duplicate.
       for(const p of pending){const candidate=p.attempted&&next.get(p.attempted);if(candidate&&!candidate.uploadId){const full=await originalFor(candidate);candidate.uploadId=full.uploadId;}}
@@ -229,12 +257,12 @@ async function login(password){
   if(!password||busy)return;working(true);
   try{await window.OrbitSession.login(password);attachLabels();sessionStorage.removeItem(lockKey);unlocked=true;$('password').value='';ready=false;}
   catch(e){unlocked=false;status(e.message,'bad');}finally{$('password').value='';working(false);}
-  if(unlocked)await load();
+  if(unlocked){await load();if(usageVisible())usageOpened();}
 }
 async function start(){
   if(sessionStorage.getItem(lockKey)==='1'){status('Unlock to access screenshots.');paint();return;}
   const epoch=sessionEpoch;working(true);let unauthorized=false;
-  try{await window.OrbitSession.check();attachLabels();const nextSummary=await fetchSummary();if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');cacheReconcile(nextSummary);const next=await fetchSlot(slot,new Map(),nextSummary.slots[slot-1].entries);if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');saved=next;summary=nextSummary;sessionDeadline=nextSummary.deadline;scheduleExpiry();updateCount(slot,localEntries());ready=true;unlocked=true;lastCheck=Date.now();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded.','good');}
+  try{await window.OrbitSession.check();attachLabels();const nextSummary=await fetchSummary();if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');cacheReconcile(nextSummary);const next=await fetchSlot(slot,new Map(),nextSummary.slots[slot-1].entries);if(epoch!==sessionEpoch)throw Error('Vault locked while loading.');saved=next;summary=nextSummary;sessionDeadline=nextSummary.deadline;scheduleExpiry();updateCount(slot,localEntries());ready=true;unlocked=true;lastCheck=Date.now();if(usageVisible())usageOpened();syncLabel('Loaded '+new Date(lastCheck).toLocaleTimeString()+' · no background polling');status('Slot '+slot+' loaded.','good');}
   catch(e){unauthorized=e.status===401;status(unauthorized?'Unlock to access screenshots.':e.message,unauthorized?'':'bad');}finally{working(false);}
 
 }
@@ -393,14 +421,14 @@ function pngBlob(file) {
   });
 }
 function closeViewer(){const d=$('viewer');if(d.open)d.close();$('viewerImage').removeAttribute('src');$('viewerStatus').textContent='';viewerImage=null;}
-function displayOriginal(image,title){viewerImage={image,title};$('viewerTitle').textContent=title;$('viewerImage').src=image.data;$('viewerStatus').textContent='';if(!$('viewer').open)$('viewer').showModal();}
+function displayOriginal(image,title){viewerImage={image,title};$('viewerTitle').textContent=title;$('viewerImage').src=image.data;$('viewerStatus').textContent='';if(!$('viewer').open)$('viewer').showModal();paintViewerNav();}
 async function openImage(image,title){if(!usable(image))return;const epoch=sessionEpoch;working(true);try{status('Loading original…');const full=await originalFor(image);if(epoch!==sessionEpoch||!unlocked||expired(full))return;displayOriginal(full,title);status('Original ready.');}catch(e){fail(e);}finally{working(false);}}
 async function copyImage(image,title,button){
   if(!usable(image)||copying.has(image))return;const epoch=sessionEpoch;copying.add(image);
   if(button)button.disabled=true;feedback()?.label(button,'Copying…','pending',0);
-  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(async full=>{if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');const png=await pngBlob(imageFile(full));if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');return png;});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);if(epoch===sessionEpoch&&unlocked){status(title+' copied. Switch apps and paste.','good');feedback()?.done(button,'✓ Copied','Screenshot copied.');prepareNext(image);}}
+  try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('Clipboard unsupported');const blob=originalFor(image).then(async full=>{if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');const png=await pngBlob(imageFile(full));if(epoch!==sessionEpoch||!unlocked||expired(full)||(sessionDeadline&&sessionDeadline<=Date.now()))throw Error('Vault locked or screenshot expired');return png;});await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);if(epoch===sessionEpoch&&unlocked){status(title+' copied. Switch apps and paste.','good');feedback()?.done(button,'✓ Copied','Screenshot copied.');const entry=savedSequence().find(([,img])=>img.syncToken&&img.syncToken===image.syncToken);if(entry){lastCopiedIndex=entry[0];prepareNext(entry[1]);}paintNext();return true;}}
   catch(e){if(e.status===401){fail(e);return;}if(epoch===sessionEpoch&&unlocked&&!busy&&!expired(image)){await openImage(image,title);if(epoch===sessionEpoch&&unlocked){status('Direct copy unavailable. Try Copy or Share in the viewer.','bad');feedback()?.done(button,'Copy again','Direct copy unavailable. Try Copy or Share in the viewer.','error');}}}
-  finally{copying.delete(image);if(button&&epoch===sessionEpoch&&unlocked)button.disabled=busy;}
+  finally{copying.delete(image);if(button&&epoch===sessionEpoch&&unlocked)button.disabled=busy;paintNext();}
 }
 async function shareImage(image,title,button){
   if(!usable(image))return;
@@ -416,6 +444,11 @@ if(typeof window!=='undefined'){window.OrbitHasPending=()=>pending.length>0||bus
 $('login').onsubmit=e=>{e.preventDefault();login($('password').value);};
 for(const b of document.querySelectorAll('[data-slot]'))b.onclick=()=>{if(Number(b.dataset.slot)!==slot||!ready)load(Number(b.dataset.slot));};
 $('choose').onclick=()=>$('file').click();$('file').onchange=e=>{const files=[...e.target.files];e.target.value='';select(files);};$('upload').onclick=upload;$('deleteAll').onclick=removeAll;$('downloadAll').onclick=()=>downloadAll();$('selectAllImages').onchange=toggleAllImages;$('downloadSelectedImages').onclick=()=>downloadAll(true);$('deleteSelectedImages').onclick=deleteSelectedImages;$('reload').onclick=()=>load(slot,true);$('lock').onclick=lock;$('discard').onclick=()=>{if(!busy&&confirm('Discard all pending screenshots?')){pending=[];paint();status('Pending screenshots discarded.');}};
+$('galleryCompact').onclick=()=>{const next=$('galleryCompact').getAttribute('aria-pressed')!=='true';$('galleryCompact').setAttribute('aria-pressed',String(next));$('gallery').classList.toggle('compact',next);try{localStorage.setItem('orbit-gallery-compact:'+window.OrbitSession.workspaceId(),String(next));}catch{}};
+$('copyNextImage').onclick=async()=>{if(copyNextBusy||busy||!unlocked||!ready)return;if(!nextCopy())lastCopiedIndex=0;const item=nextCopy();if(!item)return;copyNextBusy=true;paintNext();try{await copyImage(item[1],'Screenshot '+item[0],$('copyNextImage'));}finally{copyNextBusy=false;paintNext();}};
+$('viewerPrevious').onclick=()=>moveViewer(-1);$('viewerNext').onclick=()=>moveViewer(1);
+$('usageReload').onclick=()=>{if(!busy&&unlocked){void load(slot,true);void refreshFileUsage();}};
+document.addEventListener('orbit:usage-open',usageOpened);
 $('closeViewer').onclick=closeViewer;$('viewer').addEventListener('close',()=>{if(!$('viewer').open){$('viewerImage').removeAttribute('src');viewerImage=null;}});
 $('viewerCopy').onclick=()=>{if(viewerImage)copyImage(viewerImage.image,viewerImage.title,$('viewerCopy'));};$('viewerShare').onclick=()=>{if(viewerImage)shareImage(viewerImage.image,viewerImage.title,$('viewerShare'));};$('viewerDownload').onclick=()=>{if(viewerImage)download(viewerImage.image,$('viewerDownload'));};
 document.addEventListener('paste',e=>{if(!unlocked||busy||!ready)return;const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file'&&i.type.startsWith('image/')).map(i=>i.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();select(files);}});

@@ -19,6 +19,7 @@
   const buttons = new Map();
   for (const [key,label] of Object.entries(titles)) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
+    button.title='Shortcut: G then '+({vault:1,screenshots:2,files:3,compare:4,usage:5,chat:6,settings:7})[key];
     button.addEventListener('click', () => show(key)); nav.append(button); buttons.set(key,button);
   }
   const lockButton=document.createElement('button');lockButton.type='button';lockButton.textContent='Lock';lockButton.addEventListener('click',()=>window.OrbitSession.lock());nav.append(lockButton);
@@ -81,13 +82,32 @@
     try {
       const doc = frame.contentDocument;
       if (!doc || doc.readyState !== 'complete') return;
-      if (view === 'usage') doc.getElementById('usage')?.scrollIntoView({block:'start'});
-      else if (view === 'screenshots' && frame.dataset.lastView === 'usage') frame.contentWindow.scrollTo(0,0);
+      if (view === 'usage') {doc.documentElement.setAttribute('data-orbit-usage','');doc.getElementById('usage')?.scrollIntoView({block:'start'});doc.dispatchEvent(new Event('orbit:usage-open'));}
+      else if(view==='screenshots')doc.documentElement.removeAttribute('data-orbit-usage');
+      if (view === 'screenshots' && frame.dataset.lastView === 'usage') frame.contentWindow.scrollTo(0,0);
       frame.dataset.lastView = view;
       // Preserve existing dirty-draft/pending-image checks in each page's refresh handler.
-      if (resumed) doc.dispatchEvent(new Event(view==='screenshots'||view==='usage'?'orbit:workspace-open':'visibilitychange'));
+      if (resumed) doc.dispatchEvent(new Event('orbit:workspace-open'));
     } catch { /* Existing page remains accessible via its ordinary URL if embedding fails. */ }
   }
+  let shortcutUntil=0;
+  function shortcuts(event){
+    if(isLocked()||event.defaultPrevented||event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return;
+    const target=event.target;
+    if(target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')||target?.ownerDocument?.querySelector('dialog[open]')){shortcutUntil=0;return;}
+    const key=event.key.toLowerCase();
+    if(key==='g'){shortcutUntil=Date.now()+1600;event.preventDefault();return;}
+    if(Date.now()>shortcutUntil)return;
+    shortcutUntil=0;
+    const view=({1:'vault',2:'screenshots',3:'files',4:'compare',5:'usage',6:'chat',7:'settings'})[key];
+    if(view){event.preventDefault();show(view);return;}
+    if(current==='vault'){
+      const doc=frames.get('vault')?.contentDocument;
+      const button=doc?.getElementById(({s:'saveBtn',c:'copyBtn',r:'reloadBtn',d:'downloadBtn'})[key]);
+      if(button&&!button.disabled){event.preventDefault();button.click();}
+    }
+  }
+  document.addEventListener('keydown',shortcuts);
   function makeFrame(key) {
     const frame = document.createElement('iframe');
     frame.className = 'orbit-view-frame'; frame.title = titles[key];
@@ -98,6 +118,7 @@
         const doc = frame.contentDocument;
         if (!doc || frame.contentWindow.location.origin !== location.origin) return;
         doc.addEventListener('click', e => intercept(e,doc.baseURI));
+        doc.addEventListener('keydown',shortcuts);
         refresh(frame,current,false);
         const workspace = doc.getElementById('workspace');
         if (key === 'screenshots' && workspace) {
@@ -121,6 +142,7 @@
   function show(view) {
     if (isLocked() || !Object.hasOwn(titles,view)) return;
     current = view;
+    if(view!=='usage'){try{frames.get('screenshots')?.contentDocument?.documentElement?.removeAttribute('data-orbit-usage');}catch{}}
     toggleMore(false);
     mobileNav.hidden=false;
     document.getElementById('sidebar')?.classList.remove('open');

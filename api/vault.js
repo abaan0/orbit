@@ -199,6 +199,18 @@ for i = 2, 11 do
   redis.call('DEL', KEYS[i+10])
 end
 return count`;
+const CODE_LIST_SCRIPT = `
+local out = {}
+for i,key in ipairs(KEYS) do
+  local raw = redis.call('GET',key)
+  if not raw then table.insert(out,{'',0,0})
+  else
+    local ok,record = pcall(cjson.decode,raw)
+    if not ok or type(record) ~= 'table' or type(record.code) ~= 'string' then return redis.error_reply('Invalid code record') end
+    table.insert(out,{type(record.title)=='string' and record.title or '',math.floor(tonumber(record.updatedAt) or 0),1})
+  end
+end
+return out`;
 const LOGIN_SCRIPT = `
 local count = tonumber(redis.call('GET', KEYS[1]) or '0')
 if count >= tonumber(ARGV[1]) then return 0 end
@@ -452,6 +464,17 @@ export default async function handler(req, res) {
     const {workspaceId,sessionExpiresAt}=session;
     if (req.query?.kind === 'preferences') return await handlePreferences(workspaceId,req,res,body,{redisCommand,reply});
     if (req.query?.kind === 'file') return await handleFileVault(workspaceId,req,res,body,sessionExpiresAt,{redisCommand,stageImage,reply});
+    if (req.query?.kind === 'code-list') {
+      if(req.method!=='GET')return reply(res,405,{error:'Code slot list is read-only.'});
+      const keys=Array.from({length:MAX_SLOT},(_,i)=>workspaceKey(workspaceId,KEY_PREFIX+(i+1)));
+      const rows=await redisCommand(['EVAL',CODE_LIST_SCRIPT,String(keys.length),...keys]);
+      if(!Array.isArray(rows)||rows.length!==MAX_SLOT)throw Error('Invalid code slot list');
+      const slots=rows.map((row,i)=>{
+        if(!Array.isArray(row)||row.length!==3||typeof row[0]!=='string'||!Number.isSafeInteger(row[1])||![0,1].includes(row[2]))throw Error('Invalid slot metadata');
+        return {slot:i+1,title:row[0],updatedAt:row[1]||null,occupied:row[2]===1};
+      });
+      return reply(res,200,{slots,sessionExpiresAt});
+    }
     if (req.query?.kind === 'summary') {
       if (req.method !== 'GET') return reply(res,405,{error:'Summary is read-only.'});
       return await imageSummary(workspaceId,res,sessionExpiresAt);

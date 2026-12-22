@@ -1,3 +1,13 @@
+## v2.10.0
+
+- Compact desktop Code Vault: slots on the left, editor and visible actions on the right; stacks on phones. Saved titles, last modified dates, occupied/empty slots and unsaved status. Remembers last code slot per workspace and browser.
+- Code metadata endpoint returns titles, state and timestamps, not source bodies; no background polling. Explicit navigation and Load latest refresh data.
+- Screenshot compact gallery, next/previous image viewer and sequential Copy next action. Existing original downloads, uploads and selection remain.
+- File Vault retries reconcile unique upload IDs across slots. Original file bytes, slot limits, and expiry are unchanged. Mobile multi-file downloads prepare individual save links.
+- Dedicated Health & Usage view: file, screenshot and code counts/sizes, local session countdown and connection information. No recurring network requests.
+- Keyboard shortcuts: G then 1–7 for navigation; G then S/C/R/D for code actions outside text fields. Ctrl+S saves in the editor.
+- GitHub Actions for syntax/unit tests and mock-API desktop/mobile Chromium browser tests. No secrets or production data required.
+
 ## v2.9.0
 
 - Redesigned File Vault with a split upload queue and saved file list on desktop, stacking at phone widths.

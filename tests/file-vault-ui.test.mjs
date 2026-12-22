@@ -13,7 +13,7 @@ class Element{
  scrollIntoView(){}
  querySelectorAll(){return this.children.flatMap(c=>[...(c.dataset.focusKey?[c]:[]),...c.querySelectorAll()]);}
 }
-function setup({failPut=0}={}){
+function setup({failPut=0,lostPut=0}={}){
  const ids=new Map(),get=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
  const now=Date.now(),events=[],calls=[];
  let files=[],pending=null,number=0;
@@ -21,10 +21,10 @@ function setup({failPut=0}={}){
  const document={getElementById:get,createElement:t=>new Element(t),addEventListener(){},activeElement:null};
  const response=d=>({ok:true,json:async()=>d});
  const expiry=now+86400000,sessionExpiresAt=now+28800000;
- const context={window,document,navigator:{},sessionStorage:{getItem:()=>null},Date,URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){events.push('revoked');}},File,FileReader:class{readAsDataURL(){this.result='data:text/plain;base64,YQ==';this.onload();}},setTimeout:()=>1,clearTimeout(){},AbortSignal,confirm:()=>true,fetch:async(url,opts)=>{
+ const context={window,document,navigator:{},sessionStorage:{getItem:()=>null},Date,URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){events.push('revoked');}},File,crypto:globalThis.crypto,FileReader:class{readAsDataURL(){this.result='data:text/plain;base64,YQ==';this.onload();}},setTimeout:()=>1,clearTimeout(){},AbortSignal,confirm:()=>true,fetch:async(url,opts)=>{
  calls.push([opts.method,url]);if(pending){const p=pending;pending=null;await p;}
  if(opts.method==='GET'&&url.includes('slot=list'))return response({files,maxFiles:5,maxFileBytes:3000000,sessionExpiresAt});
- if(opts.method==='PUT'){if(failPut&&calls.filter(c=>c[0]==='PUT').length===failPut)return {ok:false,status:502,json:async()=>({error:'Synthetic upload error'})};const slot=Number(url.match(/slot=(\d+)/)[1]);const file={slot,id:'synthetic-'+(++number),name:JSON.parse(opts.body).name,bytes:1,expiresAt:expiry};files=[...files,file];return response({file,sessionExpiresAt});}
+ if(opts.method==='PUT'){if(failPut&&calls.filter(c=>c[0]==='PUT').length===failPut)return {ok:false,status:502,json:async()=>({error:'Synthetic upload error'})};const slot=Number(url.match(/slot=(\d+)/)[1]);const file={slot,id:JSON.parse(opts.body).uploadId,name:JSON.parse(opts.body).name,bytes:1,expiresAt:expiry};files=[...files,file];if(lostPut&&calls.filter(c=>c[0]==='PUT').length===lostPut)throw Error('Response lost after commit');return response({file,sessionExpiresAt});}
  if(opts.method==='GET')return {ok:true,blob:async()=>new Blob(['a'])};
  if(opts.method==='DELETE'){const id=JSON.parse(opts.body).id;files=files.filter(f=>f.id!==id);return response({deleted:true,sessionExpiresAt});}
  throw Error('unexpected');
@@ -78,4 +78,11 @@ test('split design has responsive stacking, multiple chooser and selection contr
  assert.match(html,/id="fvInput"[^>]*multiple/);assert.match(html,/id="fvQueue"/);assert.match(html,/id="fvDownloadSelected"/);assert.match(html,/id="fvDeleteSelected"/);
  assert.match(css,/\.fv-layout\{display:grid;grid-template-columns:minmax\(240px/);assert.match(css,/@media\(max-width:760px\)[\s\S]*?\.fv-layout\{grid-template-columns:minmax\(0,1fr\)/);
  assert.match(source,/root\.ondrop/);
+});
+
+test('lost upload response reconciles same ID on retry and does not duplicate',async()=>{
+ const a=setup({lostPut:1});await a.h.show();a.h.select(new File(['a'],'retry.txt'));
+ await a.h.upload();assert.equal(a.h.queue().length,1);
+ await a.h.upload();assert.equal(a.h.queue().length,0);assert.equal(a.h.files().length,1);
+ assert.equal(a.calls.filter(c=>c[0]==='PUT').length,1);
 });

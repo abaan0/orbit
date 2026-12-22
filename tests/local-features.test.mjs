@@ -15,7 +15,7 @@ test('ABAP highlighting preserves original code exactly, distinguishes strings a
 });
 test('no periodic sync or background API requests in Vault or service worker',()=>{
   assert.doesNotMatch(read('screenshot-vault.js'),/\bsetInterval\s*\(/);assert.doesNotMatch(read('vault.html'),/\bsetInterval\s*\(/);
-  assert.match(read('screenshot-vault.js'),/visibilitychange/);assert.match(read('vault.html'),/visibilitychange/);
+  assert.match(read('screenshot-vault.js'),/visibilitychange/);assert.match(read('vault.html'),/orbit:workspace-open/);assert.doesNotMatch(read('vault.html'),/addEventListener\('visibilitychange',resume\)/);
   assert.doesNotMatch(read('sw.js'),/caches\.(open|match|put)|periodicsync|setInterval\s*\(/);
 });
 test('chat request no longer serializes unused history and manifest supports standalone mode',()=>{

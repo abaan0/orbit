@@ -61,7 +61,9 @@ before(() => {
     } else if (op === 'EVAL') {
       const [script, count, ...rest] = args;
       const keys=rest.slice(0,Number(count)),argv=rest.slice(Number(count)),key=keys[0];
-      if (script.includes('local function scanSlot(KEYS)')) {
+      if(script.includes('for i,key in ipairs(KEYS) do')){
+        result=keys.map(k=>{const raw=get(k);if(raw===null)return ['',0,0];const d=JSON.parse(raw);return [d.title||'',d.updatedAt||0,1];});
+      } else if (script.includes('local function scanSlot(KEYS)')) {
         assert.equal(keys.length,60);
         assert.match(script,/redis.call\('STRLEN', KEYS\[idx\+1\]\)/);
         if(failGET){failGET=false;throw new Error('simulated network failure');}
@@ -583,4 +585,12 @@ test('v2.6: screenshot originals, thumbnails, metadata, bulk delete and usage ar
   assert.equal((await call('GET',{cookie:owner,kind,slot,index})).data.image.name,'owner.png');
   assert.equal((await call('DELETE',{cookie:guest,workspaceId:'owner',kind,slot,index,body:{revision:a.data.revision}})).status,401);
   assert.equal([...db.keys()].filter(k=>k.startsWith('orbit:workspace:colleague:')&&k.includes(':stage:')).length,0);
+});
+
+test('code metadata lists titles, occupancy and timestamps without returning code bodies',async()=>{
+ const auth=await login();const current=await call('GET',{cookie:auth.cookie,slot:1});
+ const saved=await call('PUT',{cookie:auth.cookie,slot:1,body:{title:'Private test',code:'synthetic code body',revision:current.data.revision}});assert.equal(saved.status,200);
+ const list=await call('GET',{kind:'code-list',cookie:auth.cookie});assert.equal(list.status,200);assert.equal(list.data.slots.length,5);assert.equal(list.data.slots[0].title,'Private test');assert.equal(list.data.slots[0].occupied,true);assert.equal(list.data.slots[0].updatedAt,saved.data.updatedAt);assert.ok(!JSON.stringify(list.data).includes('synthetic code body'));
+ assert.equal((await call('GET',{kind:'code-list'})).status,401);
+ assert.equal((await call('DELETE',{kind:'code-list',cookie:auth.cookie})).status,405);
 });

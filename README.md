@@ -1,4 +1,4 @@
-# Orbit Workspace v2.9.0
+# Orbit Workspace v2.10.0
 
 An invite-only multi-user coding workspace with Code, Screenshot and File Vaults and optional Gemini Copilot. Use only personal data or data expressly authorized for transfer to these external services.
 
@@ -14,6 +14,10 @@ An invite-only multi-user coding workspace with Code, Screenshot and File Vaults
 - Workspace settings: independent names for all five code and five screenshot slots, configurable opening page (Code Vault by default), and an optional device-local last-view preference. Settings sync through the existing Redis service.
 - Mobile workspace navigation: Code, Screenshots, Files, and More (Compare, health, Copilot, Settings and Lock).
 - Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
+
+## Upgrade to 2.10.0
+
+See [UPDATE_V2.10.0.md](UPDATE_V2.10.0.md). No new runtime dependencies, credentials or storage migrations. The optional CI browser tests install Playwright in CI only.
 
 ## Upgrade to 2.9.0
 

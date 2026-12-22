@@ -23,6 +23,7 @@ before(()=>{
   if(script.includes('local count = tonumber'))return response(1);
   if(script.includes("redis.sha1hex(bytes)")){
    if(commitFail){commitFail=false;throw Error('commit unavailable');}
+   const metadata=JSON.parse(argv[2]);for(let i=3;i<keys.length;i++){const m=get(keys[i]);if(m&&JSON.parse(m).id===metadata.id)return response(i-1);}
    if(get(keys[0])!==null||get(keys[1])!==null)return response(0);
    const bytes=get(keys[2]);if(!bytes||sha1(bytes)!==argv[0])return response(-1);
    drop(keys[2]);put(keys[1],bytes,+argv[1]);put(keys[0],argv[2],+argv[1]);return response(1);
@@ -67,4 +68,13 @@ test('v2.6: identical file slots, metadata, IDs, downloads and deletes remain in
   assert.equal((await g('DELETE','1',{id:b.body.file.id})).statusCode,200);
   assert.equal((await call('GET','1',null,owner,a.body.file.id)).body.toString(),'owner file');
   assert.equal(get('orbit:workspace:colleague:'+prefix+'data:1'),null);
+});
+
+test('retry of committed upload ID in another slot returns original file without duplication',async()=>{
+ const uploadId=randomUUID(),body={...payload('retry contents','retry.txt'),uploadId};
+ const first=await call('PUT','2',body,cookie);assert.equal(first.statusCode,201);
+ const again=await call('PUT','3',body,cookie);assert.equal(again.statusCode,200);assert.deepEqual(again.body.file,first.body.file);
+ assert.equal(get(prefix+'data:3'),null);
+ assert.equal((await call('PUT','3',{...payload('different','retry.txt'),uploadId},cookie)).statusCode,409);
+ assert.equal((await call('DELETE','2',{id:uploadId},cookie)).statusCode,200);
 });

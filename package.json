@@ -1,6 +1,6 @@
 {
   "name": "gemini-abap-chat",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "private": true,
   "type": "module",
   "description": "Personal coding workspace, ABAP chat and cross-device Vault",
@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "node --test tests/vault.test.js tests/local-features.test.mjs tests/workspace-navigation.test.mjs tests/chat.test.mjs tests/file-vault.test.mjs tests/session.test.mjs tests/code-compare.test.mjs tests/screenshot-resume.test.mjs tests/screenshot-zip.test.mjs tests/code-compare-navigation.test.mjs tests/action-feedback.test.mjs tests/file-vault-ui.test.mjs tests/preferences.test.mjs",
-    "check": "node --check api/auth.js && node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --check chat-store.js && node --check code-viewer.js && node --check screenshot-vault.js && node --check pwa.js && node --check sw.js && node --check workspace-nav.js && node --check file-vault.js && node --check lib/file-vault.js && node --check workspace-session.js && node --check lib/session.js && node --check lib/workspace-keys.js && node --check code-compare.js && node --check code-compare-ui.js && node --check action-feedback.js && node --check lib/preferences.js && node --check workspace-preferences.js && node --check workspace-settings.js && npm test"
+    "check": "node --check api/auth.js && node --check api/chat.js && node --check api/health.js && node --check app.js && node --check api/vault.js && node --check chat-store.js && node --check code-viewer.js && node --check screenshot-vault.js && node --check pwa.js && node --check sw.js && node --check workspace-nav.js && node --check file-vault.js && node --check lib/file-vault.js && node --check workspace-session.js && node --check lib/session.js && node --check lib/workspace-keys.js && node --check code-compare.js && node --check code-compare-ui.js && node --check action-feedback.js && node --check lib/preferences.js && node --check workspace-preferences.js && node --check workspace-settings.js && npm test",
+    "test:browser": "node tests/v29-browser.cjs"
   }
 }
