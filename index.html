@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="./orbit-v2.css?v=2.8.0" />
   <link rel="stylesheet" href="./workspace-nav.css?v=2.8.0">
 <link rel="stylesheet" href="./workspace-settings.css?v=2.8.0">
-  <link rel="stylesheet" href="./file-vault.css?v=2.8.0">
+  <link rel="stylesheet" href="./file-vault.css?v=2.9.0">
   <link rel="stylesheet" href="./code-compare.css">
 <script src="./workspace-session.js?v=2.8.0"></script>
 <script src="./workspace-preferences.js?v=2.8.0"></script>
@@ -121,20 +121,30 @@
         <div class="fv-usage"><meter id="fvMeter" min="0" max="5" value="0" aria-label="File slots occupied"></meter><span id="fvBytes">0 KB stored</span></div>
       </div>
       <div class="fv-layout">
-        <section class="fv-panel fv-upload" id="fvDrop" aria-labelledby="fvUploadTitle">
-          <div class="fv-drop-icon" aria-hidden="true">↑</div>
-          <h2 id="fvUploadTitle">Add a file</h2><p>Drop a file here or choose one from your device.</p>
-          <input type="file" id="fvInput" aria-label="Choose a file" hidden>
-          <button type="button" id="fvChoose" class="fv-choose">Choose file</button>
-          <div id="fvSelection" class="fv-selection" hidden>
-            <div><span>Selected file</span><strong id="fvSelected"></strong></div>
-            <button type="button" id="fvCancel" class="fv-cancel" aria-label="Remove selected file">×</button>
+        <section class="fv-upload" aria-labelledby="fvUploadTitle">
+          <div class="fv-drop" id="fvDrop">
+            <div class="fv-drop-icon" aria-hidden="true">↑</div>
+            <h2 id="fvUploadTitle">Drag and drop files here</h2>
+            <p>or choose files from your device</p>
+            <input type="file" id="fvInput" aria-label="Choose files" multiple hidden>
+            <button type="button" id="fvChoose" class="fv-choose">Select files</button>
+            <small>Up to 5 files · 3 MB per file · 24-hour expiry</small>
           </div>
-          <button type="button" id="fvUpload" class="fv-primary fv-wide" disabled>Upload file</button>
+          <div id="fvSelection" class="fv-selection" hidden>
+            <div class="fv-list-heading"><h2 id="fvSelected">Pending uploads</h2><button type="button" id="fvCancel" aria-label="Clear pending files">Clear</button></div>
+            <div id="fvQueue" class="fv-queue"></div>
+          </div>
+          <button type="button" id="fvUpload" class="fv-primary fv-wide" disabled>Upload files</button>
           <p class="fv-note">Keep the original separately. Transfer only files you are authorized to share.</p>
         </section>
         <section class="fv-library" aria-labelledby="fvListTitle">
-          <div class="fv-list-heading"><h2 id="fvListTitle">Saved files</h2><span id="fvAvailable">5 available slots</span></div>
+          <div class="fv-list-heading"><h2 id="fvListTitle">Stored files</h2><span id="fvAvailable">5 available slots</span></div>
+          <div class="fv-bulk">
+            <label class="fv-check"><input id="fvSelectAll" type="checkbox" disabled><span id="fvSelectionCount">0 selected</span></label>
+            <button type="button" id="fvDownloadSelected" disabled>Download selected</button>
+            <button type="button" id="fvDeleteSelected" class="fv-delete" disabled>Delete selected</button>
+          </div>
+          <div class="fv-table-head" aria-hidden="true"><span>File</span><span>Size</span><span>Expires</span><span>Actions</span></div>
           <div id="fvList" class="fv-list"></div>
         </section>
       </div>
@@ -188,7 +198,7 @@
   <div class="toast" id="toast" role="status" hidden></div>
   <script type="module" src="./app.js?v=2.8.0"></script>
   <script src="./pwa.js" defer></script>
-  <script src="./file-vault.js?v=2.8.0" defer></script>
+  <script src="./file-vault.js?v=2.9.0" defer></script>
   <script type="module" src="./code-compare-ui.js?v=2.8.0"></script>
   <script src="./workspace-settings.js?v=2.8.0" defer></script>
   <script src="./workspace-nav.js?v=2.8.0" defer></script>

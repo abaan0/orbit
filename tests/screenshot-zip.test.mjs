@@ -18,10 +18,11 @@ function setup({failure,gate,empty=false,ten=false,clickFailure=0}={}){
     document:{getElementById:get,querySelectorAll:()=>[],body:{append(){}},createElement:()=>({click(){if(clickFailure===downloads.length+1)throw Error('Browser refused download');downloads.push({name:this.download,url:this.href});},remove(){}})},
     window:{OrbitSession:{headers:()=>({'X-Orbit-Workspace':'owner'}),localLock(){locks++;}},OrbitFeedback:{clear(){},done(_b,label,message,type){feedback.push({label,message,type});}}},
     URL:{createObjectURL(blob){blobs.push(blob);return 'blob:'+blobs.length;},revokeObjectURL(url){revoked.push(url);}},
-    setTimeout:()=>1,clearTimeout(){},
+    setTimeout:()=>1,clearTimeout(){},confirm:()=>true,
     fetch:async(url,options)=>{requests.push({url,options});const index=Number(new URL(url,'https://example.test').searchParams.get('index'));
       if(gate)await gate;
       if(failure===index)return {ok:false,status:500,json:async()=>({error:'Original unavailable'})};
+      if(options.method==='DELETE')return {ok:true,json:async()=>({slot:3,index,deleted:true,revision:'empty'})};
       if(failure==='401')return {ok:false,status:401,json:async()=>({error:'Unauthorized'})};
       const full=originals.get(index);return {ok:true,json:async()=>({slot:3,index,revision:'b'.repeat(64),image:full})};}
   };
@@ -30,7 +31,7 @@ function setup({failure,gate,empty=false,ten=false,clickFailure=0}={}){
     slot=3;unlocked=true;ready=true;sessionDeadline=50000;saved=new Map(initial);
     pending=[{name:'pending.png',data:'data:image/png;base64,YQ=='}];
     tile=()=>{};paintUsage=()=>{};
-    globalThis.control={downloadAll,bulkDownloadName,clearSessionImages,paint,state:()=>({saved:saved.size,pending:pending.length,busy,unlocked})};
+    globalThis.control={downloadAll,bulkDownloadName,clearSessionImages,paint,selectedImages,deleteSelectedImages,reconcileSelection,toggleAllImages,replace:(i,img)=>saved.set(i,img),state:()=>({saved:saved.size,pending:pending.length,busy,unlocked})};
   })();`,context);
   context.control.paint();
   return {c:context.control,requests,downloads,blobs,revoked,feedback,get,locks:()=>locks,now:n=>{now=n;}};
@@ -80,5 +81,23 @@ test('unauthorized original locks the workspace rather than downloading',async()
 });
 test('screenshot page has bulk control and a new script URL without service worker storage',()=>{
   const html=readFileSync(new URL('../screenshots.html',import.meta.url),'utf8'),sw=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
-  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.8\.1-direct/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
+  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.9\.0/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
+});
+
+test('selected screenshot download excludes all unselected and pending images',async()=>{
+ const a=setup();a.c.selectedImages.set(5,'a'.repeat(40));await a.c.downloadAll(true);
+ assert.deepEqual(a.downloads.map(x=>x.name),['same.jpg']);assert.equal(a.requests.length,1);assert.match(a.requests[0].url,/index=5$/);assert.equal(a.c.state().saved,3);
+});
+test('select all and clear use saved images only; changed revisions are deselected',()=>{
+ const a=setup();a.get('selectAllImages').checked=true;a.c.toggleAllImages();assert.equal(a.c.selectedImages.size,3);
+ a.c.replace(2,{syncToken:'b'.repeat(40),expiresAt:50000});a.c.reconcileSelection();assert.equal(a.c.selectedImages.has(2),false);
+ a.get('selectAllImages').checked=false;a.c.toggleAllImages();assert.equal(a.c.selectedImages.size,0);
+});
+test('selected delete uses only chosen current revision and preserves pending screenshots',async()=>{
+ const a=setup();a.c.selectedImages.set(5,'a'.repeat(40));await a.c.deleteSelectedImages();
+ assert.equal(a.c.state().saved,2);assert.equal(a.c.state().pending,1);assert.equal(a.c.selectedImages.size,0);
+ const deleted=a.requests.filter(x=>x.options.method==='DELETE');assert.equal(deleted.length,1);assert.match(deleted[0].url,/index=5$/);assert.equal(JSON.parse(deleted[0].options.body).revision,'b'.repeat(64));
+});
+test('lock clears screenshot selection and prevents selected requests',async()=>{
+ const a=setup();a.c.selectedImages.set(5,'a'.repeat(40));a.c.clearSessionImages();await a.c.downloadAll(true);assert.equal(a.c.selectedImages.size,0);assert.equal(a.requests.length,0);
 });

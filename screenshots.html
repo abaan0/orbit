@@ -37,6 +37,13 @@ button[data-slot][aria-pressed=true]{background:#414e85;border-color:#9aaefb;col
 .slot-settings-link{display:inline-flex;color:#c5cfff;font-size:13px;text-underline-offset:3px;margin:0 0 12px;min-height:32px;align-items:center}
 .slot-name{overflow-wrap:anywhere;min-width:0}
 @media(max-width:850px){html[data-orbit-embedded] main>header,html[data-orbit-embedded] .tabs{display:none}.slots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.slots button{min-height:54px;padding:8px 5px}.slot-settings-link{min-height:40px}}
+/* Selection is independent of the existing individual and all-screenshot actions. */
+.selection-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.selection-bar label,.tile-select{display:flex;align-items:center;gap:8px;min-height:44px;color:#eee;font-size:13px}
+.selection-bar input,.tile-select input{width:20px;height:20px;accent-color:#8ca9ff;flex-shrink:0;margin:0}
+.tile[data-selected=true]{border-color:#9aaefb;background:#30394d}
+.tile-select{margin-bottom:8px}.selection-bar label{margin-right:auto}
+@media(max-width:640px){.selection-bar label{width:100%}.selection-bar button{flex:1 1 130px;min-height:44px}}
 </style>
 <script src="./workspace-session.js?v=2.8.0"></script>
 <script src="./workspace-preferences.js?v=2.8.0"></script>
@@ -54,6 +61,7 @@ button[data-slot][aria-pressed=true]{background:#414e85;border-color:#9aaefb;col
 <input id="file" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
 <div class="actions"><button id="choose" class="action-add">Add screenshots</button><button id="upload" class="action-upload">Upload all</button><button id="downloadAll" type="button" class="action-download" disabled>Download all</button><button id="reload" class="action-refresh">Load latest</button><button id="discard" class="action-discard">Discard pending</button><button id="lock" class="action-lock">Lock</button></div>
 <p id="meta"></p><p class="note" id="syncState" role="status">Checking latest saved screenshots…</p>
+<div class="selection-bar" aria-label="Select saved screenshots"><label><input type="checkbox" id="selectAllImages" disabled><span id="selectedImageCount">0 selected</span></label><button id="downloadSelectedImages" class="action-download" type="button" disabled>Download selected</button><button id="deleteSelectedImages" class="action-delete" type="button" disabled>Delete selected</button></div>
 <div class="preview" id="preview"><p id="empty">No screenshots saved. Paste, choose or drop images here.</p><div id="gallery" class="gallery"></div></div>
 <div class="bulk-actions"><p>Clear the saved screenshots in this slot only. Other slots and code/text are unaffected.</p><button id="deleteAll" type="button" class="action-delete" disabled>Delete all screenshots</button></div>
 <p class="note">Paste screenshots one after another with Ctrl+V, or select multiple files. Upload all saves each separately. Download all requests individual image downloads for the current slot, excluding pending images. Allow multiple downloads if your browser prompts. On iPhone, copy a screenshot, paste it into your destination app, then return for the next screenshot. PNG, JPG and WebP up to 2.5 MB per image. Each uploaded screenshot expires automatically after 24 hours. No background polling. Opening the Vault, explicitly switching workspace sections, changing slots or pressing Load latest fetches current data. Returning from another app keeps your current gallery ready; use Load latest for remote changes.</p><section id="usage" class="usage-panel" aria-labelledby="usageHeading"><h2 id="usageHeading">System health &amp; usage</h2><div class="usage-grid"><div><small>Stored screenshots</small><strong id="usageCount">—</strong></div><div><small>Screenshot records</small><strong id="usageBytes">—</strong></div><div><small>Last API round trip</small><strong id="usageLatency">—</strong></div><div><small>Redis status</small><strong id="usageRedis">Not checked</strong></div><div><small>Code / text records</small><strong id="usageText">—</strong></div><div><small>Gemini configuration</small><strong id="usageGemini">—</strong></div><div><small>Redis round trip</small><strong id="usageRedisLatency">—</strong></div></div><p id="usageChecked" class="note">Load the Vault to check usage.</p><p class="note">Record sizes include stored JSON (and Base64 for images). They exclude database overhead and billing metrics. Gemini status is configuration only, not a live API check. Values reflect the last successful snapshot and local changes, not continuously measured account usage. Use Load latest to refresh.</p></section></section>
@@ -66,4 +74,4 @@ button[data-slot][aria-pressed=true]{background:#414e85;border-color:#9aaefb;col
 <p class="note">On iPhone, touch and hold the image to see available Copy or Share options. You can also use the buttons above.</p>
 <p id="viewerStatus" role="status" aria-live="polite"></p>
 </dialog>
-</main><script src="./screenshot-vault.js?v=2.8.1-direct" defer></script><script src="./pwa.js" defer></script></body></html>
+</main><script src="./screenshot-vault.js?v=2.9.0" defer></script><script src="./pwa.js" defer></script></body></html>

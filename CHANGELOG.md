@@ -1,3 +1,11 @@
+## v2.9.0
+
+- Redesigned File Vault with a split upload queue and saved file list on desktop, stacking at phone widths.
+- Select or drop multiple files; review or remove pending files and start uploading explicitly. Free slots are filled sequentially, and unconfirmed files stay queued on failure.
+- Select saved files and request individual downloads or confirmed deletion. Existing Get file / Save / Share remains available.
+- Select saved screenshots, select all, download selected originals individually or confirm deletion of only selected screenshots. Existing Download all, Delete all and unrelated sections remain intact.
+- No authentication, session lifetime, file expiry, API, Redis schema or dependency changes.
+
 ## v2.8.1
 
 - Download all saved screenshots from the selected slot as individual image files, not an archive. Original image bytes and formats are preserved; pending uploads and other slots are excluded.

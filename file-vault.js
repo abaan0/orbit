@@ -3,12 +3,17 @@
 const $=id=>document.getElementById(id),root=$('orbitFileVault');
 if(!root)return;
 const lockKey='orbit-vault-manually-locked-v1',MAX=5,LIMIT=3000000;
-let files=[],selected=null,unlocked=false,visible=false,busy=false,deadline=0,epoch=0,timer=null,prepared=null,operation=null;
+let files=[],selected=[],unlocked=false,visible=false,busy=false,deadline=0,epoch=0,timer=null,prepared=null,operation=null;
 const feedback=()=>window.OrbitFeedback;
+const marked=new Set(),batchUrls=new Set();
+function revokeBatch(){for(const url of batchUrls)URL.revokeObjectURL(url);batchUrls.clear();}
+function reconcileMarks(){const ids=new Set(files.map(f=>f.id));for(const id of marked)if(!ids.has(id))marked.delete(id);}
+function selectionControls(){reconcileMarks();const count=marked.size,all=$('fvSelectAll');all.checked=!!files.length&&count===files.length;all.indeterminate=count>0&&count<files.length;all.disabled=busy||!unlocked||!files.length;$('fvSelectionCount').textContent=count+' selected';for(const id of ['fvDownloadSelected','fvDeleteSelected'])$(id).disabled=busy||!unlocked||!count;}
+function typeIcon(name){const icon=document.createElement('span');icon.className='fv-type';icon.textContent=typeLabel(name);icon.dataset.type=typeLabel(name);icon.setAttribute('aria-hidden','true');return icon;}
 function status(message,error=false){$('fvStatus').textContent=message;$('fvStatus').dataset.error=String(error);}
 function tell(message,type='success'){status(message,type==='error');feedback()?.notify(message,type);}
 function closePrepared(){if(prepared)URL.revokeObjectURL(prepared.url);prepared=null;}
-function localLock(){epoch++;unlocked=false;busy=false;operation=null;deadline=0;files=[];selected=null;$('fvInput').value='';$('fvPassword').value='';closePrepared();if(timer!==null)clearTimeout(timer);timer=null;feedback()?.reset();paint();status('Vault locked. Unlock to access files.');}
+function localLock(){epoch++;unlocked=false;busy=false;operation=null;deadline=0;files=[];selected=[];marked.clear();revokeBatch();$('fvInput').value='';$('fvPassword').value='';closePrepared();if(timer!==null)clearTimeout(timer);timer=null;feedback()?.reset();paint();status('Vault locked. Unlock to access files.');}
 function expire(){if(deadline&&deadline<=Date.now()){localLock();window.OrbitSession.localLock();return;}const now=Date.now(),count=files.length;files=files.filter(f=>f.expiresAt>now);if(prepared&&prepared.entry.expiresAt<=now)closePrepared();if(count!==files.length)paint();schedule();}
 function schedule(){if(timer!==null)clearTimeout(timer);timer=null;const times=files.map(f=>f.expiresAt);if(deadline)times.push(deadline);if(times.length)timer=setTimeout(expire,Math.max(1,Math.min(...times)-Date.now()));}
 function fmt(n){return n===0?'0 KB':n<1000000?(n/1000).toFixed(1)+' KB':(n/1000000).toFixed(2)+' MB';}
@@ -20,9 +25,12 @@ function isPrepared(f){return prepared?.entry.id===f.id;}
 function usablePrepared(f){return !!prepared&&isPrepared(f)&&unlocked&&deadline>Date.now()&&f.expiresAt>Date.now();}
 function renderRow(f){
  const row=document.createElement('article');row.className='fv-row';row.dataset.ready=String(isPrepared(f));
- const icon=document.createElement('div');icon.className='fv-type';icon.textContent=typeLabel(f.name);icon.setAttribute('aria-hidden','true');
- const info=document.createElement('div');info.className='fv-row-info';const name=document.createElement('strong');name.textContent=f.name;
- const meta=document.createElement('small');meta.textContent='Slot '+f.slot+' · '+fmt(f.bytes)+' · '+expiresLabel(f);meta.title='Expires '+new Date(f.expiresAt).toLocaleString();info.append(name,meta);row.append(icon,info);
+ const info=document.createElement('div');info.className='fv-name';
+ const check=document.createElement('input');check.type='checkbox';check.checked=marked.has(f.id);check.disabled=busy;check.setAttribute('aria-label','Select '+f.name);check.dataset.focusKey='select-'+f.id;row.dataset.selected=String(check.checked);
+ check.addEventListener('change',()=>{if(busy||!unlocked)return;if(check.checked)marked.add(f.id);else marked.delete(f.id);row.dataset.selected=String(check.checked);selectionControls();});
+ const name=document.createElement('strong');name.textContent=f.name;info.append(check,typeIcon(f.name),name);
+ const size=document.createElement('span');size.className='fv-detail';size.textContent=fmt(f.bytes);
+ const meta=document.createElement('span');meta.className='fv-detail';meta.textContent=expiresLabel(f);meta.title='Expires '+new Date(f.expiresAt).toLocaleString();row.append(info,size,meta);
  const actions=document.createElement('div');actions.className='fv-actions';
  if(isPrepared(f)){
   const note=document.createElement('p');note.className='fv-ready-label';note.textContent='✓ Ready to save or share';row.append(note);
@@ -41,9 +49,13 @@ function paint(){
  $('fvLogin').hidden=unlocked;$('fvWorkspace').hidden=!unlocked;
  $('fvCount').textContent=files.length+' of '+MAX+' files';$('fvBytes').textContent=fmt(files.reduce((n,f)=>n+f.bytes,0))+' stored';$('fvMeter').value=files.length;
  const remaining=MAX-files.length;$('fvAvailable').textContent=remaining+' available '+(remaining===1?'slot':'slots');
- $('fvChoose').disabled=busy||!unlocked||!remaining;$('fvUpload').disabled=busy||!unlocked||!selected||!remaining;$('fvCancel').disabled=busy;
+ $('fvChoose').disabled=busy||!unlocked||remaining<=selected.length;$('fvUpload').disabled=busy||!unlocked||!selected.length||!remaining;$('fvCancel').disabled=busy;
  $('fvReload').disabled=busy;$('fvLock').disabled=busy;
- $('fvSelection').hidden=!selected;$('fvSelected').textContent=selected?selected.name+' · '+fmt(selected.size):'';
+ $('fvSelection').hidden=!selected.length;$('fvSelected').textContent=selected.length===1?'Pending upload: '+selected[0].name:'Pending uploads ('+selected.length+')';
+ $('fvUpload').textContent=operation?.kind==='upload'?'Uploading…':selected.length?'Upload '+selected.length+' file'+(selected.length===1?'':'s'):'Upload files';
+ const queue=$('fvQueue');queue.replaceChildren();
+ selected.forEach((file,i)=>{const row=document.createElement('div');row.className='fv-queued';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('small');name.textContent=file.name;meta.textContent=fmt(file.size);info.append(name,meta);const cancel=button('×',()=>{if(!busy){selected.splice(i,1);paint();status('Pending file removed.');}},'fv-cancel');cancel.setAttribute('aria-label','Remove '+file.name+' from queue');row.append(typeIcon(file.name),info,cancel);queue.append(row);});
+ selectionControls();
  const list=$('fvList'),focus=document.activeElement?.dataset?.focusKey;
  list.replaceChildren();if(!unlocked)return;
  if(!files.length){const el=document.createElement('p');el.className='fv-empty';el.textContent='No saved files yet. Add a file to access it from another device.';list.append(el);}
@@ -69,26 +81,52 @@ function begin(kind,id){busy=true;operation={kind,id};paint();}
 function end(e){if(e===epoch){busy=false;operation=null;paint();}}
 async function load(manual=false){if(busy||!visible)return;const e=epoch;begin('load');status('Loading files…');if(manual)feedback()?.label($('fvReload'),'Loading…','pending',0);try{const d=await request('GET','slot=list');checkEpoch(e);applyList(d);status('Files are up to date.');if(manual)feedback()?.done($('fvReload'),'✓ Updated','File list refreshed.');}catch(err){if(e===epoch){failure(err);if(manual)feedback()?.label($('fvReload'),'Retry','error');}}finally{end(e);}}
 async function login(password){if(busy)return;const e=epoch;begin('login');status('Unlocking…');try{await window.OrbitSession.login(password);checkEpoch(e);const d=await request('GET','slot=list');checkEpoch(e);applyList(d);status('Vault unlocked.');}catch(err){if(e===epoch)failure(err);}finally{$('fvPassword').value='';end(e);}}
-function select(file){if(!unlocked||busy||!file)return;if(files.length>=MAX){tell('All five slots are occupied. Delete a file to free a slot.','error');return;}if(!file.size||file.size>LIMIT){tell('Choose a non-empty file up to 3 MB.','error');return;}selected=file;feedback()?.clear($('fvUpload'));paint();status('File selected. Upload when ready.');}
+function select(input){if(!unlocked||busy||!input)return;const incoming=Array.isArray(input)?input:[input];let added=0,skipped=0;
+ for(const file of incoming){if(!file?.size||file.size>LIMIT||files.length+selected.length>=MAX){skipped++;continue;}selected.push(file);added++;}
+ feedback()?.clear($('fvUpload'));paint();status(added+' file'+(added===1?'':'s')+' added to queue. '+(skipped?skipped+' skipped (empty, over 3 MB, or no free slots). ':'')+'Press Upload when ready.',!!skipped);}
 function encode(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read file.'));reader.onload=()=>{const text=String(reader.result);resolve(text.slice(text.indexOf(',')+1));};reader.readAsDataURL(file);});}
-async function upload(){if(!unlocked||busy||!selected)return;const e=epoch,file=selected;begin('upload');feedback()?.label($('fvUpload'),'Uploading…','pending',0);status('Uploading file…');try{
- const d=await request('GET','slot=list');checkEpoch(e);applyList(d);const slot=Array.from({length:MAX},(_,i)=>i+1).find(n=>!files.some(f=>f.slot===n));if(!slot)throw Error('All five slots are occupied.');
- const data=await encode(file);checkEpoch(e);const response=await request('PUT','slot='+slot,{name:file.name,data});checkEpoch(e);
- if(!validFile(response.file)||response.file.slot!==slot||response.file.bytes!==file.size||response.file.expiresAt<=Date.now())throw Error('Upload could not be verified. Load latest.');
- updateDeadline(response);files=[...files.filter(f=>f.slot!==slot),response.file];selected=null;schedule();status('Upload complete. File expires after 24 hours.');feedback()?.done($('fvUpload'),'✓ Uploaded','File uploaded. Available on your other device.');
- }catch(err){if(e===epoch){failure(err);if(err.status!==401){status((err.message||'Upload failed.')+' Load latest before retrying.',true);feedback()?.label($('fvUpload'),'Retry upload','error');}}}finally{end(e);}}
+async function upload(){if(!unlocked||busy||!selected.length)return;const e=epoch,total=selected.length;let count=0;begin('upload');status('Checking available slots…');try{
+ const d=await request('GET','slot=list');checkEpoch(e);applyList(d);
+ while(selected.length){
+   if(deadline<=Date.now()){expire();return;}checkEpoch(e);
+   const slot=Array.from({length:MAX},(_,i)=>i+1).find(n=>!files.some(f=>f.slot===n));if(!slot)throw Error('No free slots. Remaining files kept in queue.');
+   const file=selected[0];status('Uploading '+(count+1)+'/'+total+': '+file.name);$('fvUpload').textContent='Uploading '+(count+1)+'/'+total+'…';
+   const data=await encode(file);checkEpoch(e);if(deadline<=Date.now()){expire();return;}
+   const response=await request('PUT','slot='+slot,{name:file.name,data});checkEpoch(e);
+   if(!validFile(response.file)||response.file.slot!==slot||response.file.bytes!==file.size||response.file.expiresAt<=Date.now())throw Error('Upload could not be verified. Load latest.');
+   updateDeadline(response);files=[...files.filter(f=>f.slot!==slot),response.file];selected.shift();count++;schedule();paint();
+ }
+ status(count+' file'+(count===1?'':'s')+' uploaded. Files expire after 24 hours.');feedback()?.done($('fvUpload'),'✓ Uploaded',count+' file(s) uploaded. Available on your other device.');
+ }catch(err){if(e===epoch){failure(err);if(err.status!==401){status(count+' uploaded. '+(err.message||'Upload failed.')+' Check Load latest before retrying; remaining files kept.',true);feedback()?.label($('fvUpload'),'Retry upload','error');}}}finally{end(e);}}
 async function prepare(f){if(!unlocked||busy||f.expiresAt<=Date.now())return;const e=epoch;closePrepared();begin('prepare',f.id);status('Retrieving file…');try{const blob=await request('GET',`slot=${f.slot}&id=${encodeURIComponent(f.id)}`,null,true);checkEpoch(e);if(!visible)return;if(blob.size!==f.bytes||f.expiresAt<=Date.now()||deadline<=Date.now())throw Error('File changed or expired. Load latest.');
  const file=new File([blob],f.name,{type:'application/octet-stream'});prepared={entry:f,file,url:URL.createObjectURL(file)};tell('File ready. Tap Save file or Share.');
  }catch(err){if(e===epoch)failure(err);}finally{end(e);if(e===epoch&&isPrepared(f)){const save=[...$('fvList').querySelectorAll('[data-focus-key]')].find(b=>b.dataset.focusKey==='save-'+f.id);save?.focus({preventScroll:true});save?.scrollIntoView({block:'nearest'});}}}
 async function share(f){if(!usablePrepared(f)||busy){expire();return;}const e=epoch;try{await navigator.share({files:[prepared.file],title:f.name});if(e===epoch)tell('Share sheet completed.');}catch(err){if(e===epoch&&err.name!=='AbortError')tell('Sharing is unavailable. Use Save file.','error');}}
 async function remove(f){if(!unlocked||busy||!confirm('Permanently delete '+f.name+'?'))return;const e=epoch;begin('delete',f.id);status('Deleting file…');try{const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete could not be verified. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);schedule();tell('File deleted.');}catch(err){if(e===epoch)failure(err);}finally{end(e);}}
+async function downloadMarked(){
+ if(busy||!unlocked||!marked.size)return;const e=epoch,chosen=files.filter(f=>marked.has(f.id)),readyFiles=[];let requested=0;
+ begin('download');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()||f.expiresAt<=Date.now())throw Error('File or session expired. Load latest.');status('Preparing '+(readyFiles.length+1)+'/'+chosen.length+'…');const blob=await request('GET','slot='+f.slot+'&id='+encodeURIComponent(f.id),null,true);checkEpoch(e);if(blob.size!==f.bytes)throw Error('File size changed. Load latest.');readyFiles.push([f,blob]);}
+ const used=new Set();for(const [f,blob] of readyFiles){checkEpoch(e);if(deadline<=Date.now()||chosen.some(x=>x.expiresAt<=Date.now()))throw Error('File or session expired. Load latest.');let name=f.name,n=2;const dot=name.lastIndexOf('.'),stem=dot>0?name.slice(0,dot):name,ext=dot>0?name.slice(dot):'';while(used.has(name.toLowerCase()))name=stem+' ('+(n++)+')'+ext;used.add(name.toLowerCase());const url=URL.createObjectURL(blob);batchUrls.add(url);const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);try{a.click();requested++;}finally{a.remove();setTimeout(()=>{if(batchUrls.delete(url))URL.revokeObjectURL(url);},30000);}}
+ tell(requested+' individual downloads requested. Allow multiple downloads if prompted.');
+ }catch(err){if(e===epoch){failure(err);if(err.status!==401)status(requested+' of '+chosen.length+' downloads requested. '+err.message,true);}}finally{end(e);}
+}
+async function deleteMarked(){
+ if(busy||!unlocked||!marked.size)return;const chosen=files.filter(f=>marked.has(f.id));if(!confirm('Permanently delete '+chosen.length+' selected file(s)?'))return;
+ const e=epoch;let count=0;begin('delete');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()){expire();return;}const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete outcome unknown. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);marked.delete(f.id);count++;schedule();paint();}tell(count+' selected file(s) deleted.');}
+ catch(err){if(e===epoch){failure(err);if(err.status!==401)status(count+' deleted. '+err.message+' Load latest.',true);}}finally{end(e);}
+}
+$('fvSelectAll').onchange=()=>{if(busy||!unlocked)return;marked.clear();if($('fvSelectAll').checked)for(const f of files)marked.add(f.id);paint();};
+$('fvDownloadSelected').onclick=downloadMarked;$('fvDeleteSelected').onclick=deleteMarked;
 $('fvLogin').addEventListener('submit',e=>{e.preventDefault();login($('fvPassword').value);});
-$('fvChoose').onclick=()=>$('fvInput').click();$('fvInput').onchange=e=>{select(e.target.files?.[0]);e.target.value='';};
-$('fvCancel').onclick=()=>{if(!busy){selected=null;paint();status('Selection cleared.');}};
+$('fvChoose').onclick=()=>$('fvInput').click();$('fvInput').onchange=e=>{select([...(e.target.files||[])]);e.target.value='';};
+$('fvCancel').onclick=()=>{if(!busy){selected=[];paint();status('Selection cleared.');}};
 $('fvUpload').onclick=upload;$('fvReload').onclick=()=>load(true);$('fvLock').onclick=()=>window.OrbitSession.lock();
-$('fvDrop').ondragover=e=>{e.preventDefault();if(unlocked&&!busy&&files.length<MAX)$('fvDrop').classList.add('drag');};$('fvDrop').ondragleave=()=>$('fvDrop').classList.remove('drag');$('fvDrop').ondrop=e=>{e.preventDefault();$('fvDrop').classList.remove('drag');select(e.dataTransfer?.files?.[0]);};
+// Accept desktop file drops anywhere in the visible File Vault, not elsewhere.
+root.ondragover=e=>{if(!visible)return;e.preventDefault();if(unlocked&&!busy&&files.length+selected.length<MAX)root.classList.add('drag');};
+root.ondragleave=e=>{if(!root.contains(e.relatedTarget))root.classList.remove('drag');};
+root.ondrop=e=>{if(!visible)return;e.preventDefault();root.classList.remove('drag');select([...(e.dataTransfer?.files||[])]);};
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1')localLock();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&visible)expire();});
-window.OrbitFileVault={show(){visible=true;if(sessionStorage.getItem(lockKey)==='1'){localLock();return;}expire();load();},hide(){visible=false;closePrepared();paint();},lockLocal:localLock,hasPending:()=>!!selected||busy};
+window.OrbitFileVault={show(){visible=true;if(sessionStorage.getItem(lockKey)==='1'){localLock();return;}expire();load();},hide(){visible=false;closePrepared();paint();},lockLocal:localLock,hasPending:()=>!!selected.length||busy};
 paint();
 })();

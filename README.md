@@ -1,4 +1,4 @@
-# Orbit Workspace v2.8.0
+# Orbit Workspace v2.9.0
 
 An invite-only multi-user coding workspace with Code, Screenshot and File Vaults and optional Gemini Copilot. Use only personal data or data expressly authorized for transfer to these external services.
 
@@ -7,13 +7,17 @@ An invite-only multi-user coding workspace with Code, Screenshot and File Vaults
 - Optional Gemini chat for ABAP learning; server-side API key and shared workspace session.
 - Local IndexedDB chat storage, incremental rendering, ABAP highlighting, line numbers, code downloads and collapsible blocks.
 - Five independent permanent Code Vault slots per workspace and five Screenshot Vault slots per workspace (10 screenshots each, maximum 2.5 MB per image, 24-hour expiry).
-- On-demand refresh, lightweight screenshot previews, original image copy/share/download and bulk deletion with conflict protection.
-- File Vault: five binary file slots per workspace, maximum 3 MB each, 24-hour expiry.
+- On-demand refresh, lightweight screenshot previews, original image copy/share/download, saved-image multi-select and bulk deletion with conflict protection.
+- File Vault: responsive split workspace with drag-and-drop multi-file queues, manual upload, selection and individual downloads; five binary file slots per workspace, maximum 3 MB each, 24-hour expiry.
 - Authenticated health and usage dashboard. Record sizes are serialized payload bytes, not entire account billing. Gemini configuration is not a live Gemini test.
 - Root workspace navigation: Copilot, Code Vault, Screenshots, File Vault and Health & usage switch within the main page. Existing direct Vault routes remain available and use the shared workspace session.
 - Workspace settings: independent names for all five code and five screenshot slots, configurable opening page (Code Vault by default), and an optional device-local last-view preference. Settings sync through the existing Redis service.
 - Mobile workspace navigation: Code, Screenshots, Files, and More (Compare, health, Copilot, Settings and Lock).
 - Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
+
+## Upgrade to 2.9.0
+
+Replace the changed files from the v2.9 update while preserving their paths. No new dependencies, environment variables, storage migration or server API changes. Run `npm run check` before deploying.
 
 ## Upgrade to 2.8.0
 
