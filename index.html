@@ -95,16 +95,16 @@
           </div>
         </div>
         <form class="auth-panel" id="authForm" aria-labelledby="loginTitle">
-          <h2 id="loginTitle">Private access</h2>
-          <p>Sign in to the private workspace.</p>
+          <h2 id="loginTitle">Newsletter</h2>
+          <p>Subscribe to get access to our newsletter.</p>
           <label for="passwordInput">Access code</label>
           <div class="orbit-access-field">
-            <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Your access code" required maxlength="1024" aria-describedby="previewNote" />
+            <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter your email address" required maxlength="1024" aria-describedby="previewNote" />
             <button id="toggleAccessCode" type="button" aria-pressed="false" aria-label="Show access code">Show</button>
           </div>
           <p class="auth-error" id="authError" role="alert" hidden></p>
           <button class="auth-submit" type="submit">Continue</button>
-          <small id="previewNote">For authorized users only.</small>
+          <small id="previewNote">We will notify you !</small>
         </form>
         <article class="orbit-public-note" aria-labelledby="publicNoteTitle">
           <p class="orbit-public-note-label">A small note</p>
@@ -122,7 +122,7 @@
       <div class="fv-actions fv-toolbar"><button type="button" id="fvReload">↻ Load latest</button><button type="button" id="fvLock">Lock</button></div>
     </header>
     <form id="fvLogin" class="fv-panel" hidden>
-      <label for="fvPassword">Access code</label>
+      <label for="fvPassword">Contact Us</label>
       <div class="fv-actions"><input type="password" id="fvPassword" required maxlength="1024" autocomplete="current-password"><button type="submit" class="fv-primary">Unlock</button></div>
     </form>
     <p id="fvStatus" role="status" aria-live="polite" class="fv-status">Unlock to access files.</p>
