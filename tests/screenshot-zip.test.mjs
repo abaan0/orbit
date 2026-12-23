@@ -81,7 +81,7 @@ test('unauthorized original locks the workspace rather than downloading',async()
 });
 test('screenshot page has bulk control and a new script URL without service worker storage',()=>{
   const html=readFileSync(new URL('../screenshots.html',import.meta.url),'utf8'),sw=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
-  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.10\.0/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
+  assert.match(html,/id="downloadAll"[^>]*disabled/);assert.match(html,/screenshot-vault\.js\?v=2\.11\.0/);assert.doesNotMatch(sw,/caches\./);assert.doesNotMatch(html,/\bZIP\b/);assert.doesNotMatch(source,/application\/zip|storedZip/);
 });
 
 test('selected screenshot download excludes all unselected and pending images',async()=>{

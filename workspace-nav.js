@@ -190,6 +190,9 @@
     const explicitView=location.hash==='#settings'?'settings':location.hash==='#chat'?'chat':null;
     if(explicitView)try{history.replaceState(null,'',location.pathname+location.search);}catch{}
     show(explicitView||window.OrbitPreferences?.openingView()||'vault');
+    // Start both same-origin authenticated vaults once, even if hidden.
+    for(const key of ['vault','screenshots'])if(!frames.has(key))makeFrame(key);
+    window.OrbitFileVault?.preload?.();
   }
   window.OrbitNavigation={start,show};
   document.addEventListener('visibilitychange',()=>{if(!isLocked()&&document.visibilityState==='visible')window.OrbitPreferences?.refresh().catch(()=>{});});

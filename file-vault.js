@@ -7,6 +7,48 @@ let files=[],selected=[],unlocked=false,visible=false,busy=false,deadline=0,epoc
 const feedback=()=>window.OrbitFeedback;
 const marked=new Set(),batchUrls=new Set(),mobileUrls=new Set(),uploadIds=new WeakMap();
 let mobileBatch=[];
+let listRead=null,listVersion=0,listChecked=0;
+const fileCache=new Map(),fileReads=new Map();
+let cachedBytes=0;
+const FILE_CACHE_LIMIT=6000000;
+function dropCached(id){const b=fileCache.get(id);if(b){cachedBytes-=b.size;fileCache.delete(id);}}
+function reconcileCache(){for(const id of fileCache.keys())if(!files.some(f=>f.id===id&&f.expiresAt>Date.now()))dropCached(id);}
+async function getFile(f){
+ const cached=fileCache.get(f.id);
+ if(cached&&f.expiresAt>Date.now()&&deadline>Date.now()){fileCache.delete(f.id);fileCache.set(f.id,cached);return cached;}
+ if(fileReads.has(f.id))return fileReads.get(f.id);
+ const e=epoch;
+ const job=(async()=>{
+  const blob=await request('GET',`slot=${f.slot}&id=${encodeURIComponent(f.id)}`,null,true);checkEpoch(e);
+  if(!unlocked||blob.size!==f.bytes||f.expiresAt<=Date.now()||deadline<=Date.now()||!files.some(x=>x.id===f.id))throw Error('File changed or expired. Load latest.');
+  while(cachedBytes+blob.size>FILE_CACHE_LIMIT&&fileCache.size)dropCached(fileCache.keys().next().value);
+  fileCache.set(f.id,blob);cachedBytes+=blob.size;return blob;
+ })();fileReads.set(f.id,job);
+ try{return await job;}finally{if(fileReads.get(f.id)===job)fileReads.delete(f.id);}
+}
+async function refreshList(){
+ if(busy)return;
+ if(listRead)return listRead;
+ const e=epoch,v=listVersion;
+ const job=(async()=>{
+  try{
+   const d=await request('GET','slot=list');checkEpoch(e);
+   if(v!==listVersion)return;
+   applyList(d);listChecked=Date.now();paint();status('Files are up to date.');
+  }catch(err){if(e===epoch){if(err.status===401)failure(err);else if(v===listVersion)status(unlocked?'Showing last loaded files. Load latest to retry.':err.message,true);}}
+ })();listRead=job;
+ try{await job;}finally{if(listRead===job)listRead=null;}
+}
+async function preload(){
+ if(sessionStorage.getItem(lockKey)==='1'||busy)return;
+ if(!unlocked||Date.now()-listChecked>=2000)await refreshList();
+ const e=epoch;let budget=FILE_CACHE_LIMIT;
+ for(const f of files){
+  if(e!==epoch||!unlocked||busy||f.bytes>budget)break;
+  if(fileCache.has(f.id))continue;
+  budget-=f.bytes;try{await getFile(f);}catch(err){if(e===epoch&&err.status===401){failure(err);return;}}
+ }
+}
 function clearMobileBatch(){for(const url of mobileUrls)URL.revokeObjectURL(url);mobileUrls.clear();mobileBatch=[];const panel=$('fvBatch');if(panel){panel.hidden=true;panel.replaceChildren();}}
 function revokeBatch(){for(const url of batchUrls)URL.revokeObjectURL(url);batchUrls.clear();clearMobileBatch();}
 function reconcileMarks(){const ids=new Set(files.map(f=>f.id));if(mobileBatch.some(x=>!ids.has(x.id)||x.expiresAt<=Date.now()))clearMobileBatch();for(const id of marked)if(!ids.has(id))marked.delete(id);}
@@ -15,8 +57,8 @@ function typeIcon(name){const icon=document.createElement('span');icon.className
 function status(message,error=false){$('fvStatus').textContent=message;$('fvStatus').dataset.error=String(error);}
 function tell(message,type='success'){status(message,type==='error');feedback()?.notify(message,type);}
 function closePrepared(){if(prepared)URL.revokeObjectURL(prepared.url);prepared=null;}
-function localLock(){epoch++;unlocked=false;busy=false;operation=null;deadline=0;files=[];selected=[];marked.clear();revokeBatch();$('fvInput').value='';$('fvPassword').value='';closePrepared();if(timer!==null)clearTimeout(timer);timer=null;feedback()?.reset();paint();status('Vault locked. Unlock to access files.');}
-function expire(){if(deadline&&deadline<=Date.now()){localLock();window.OrbitSession.localLock();return;}const now=Date.now(),count=files.length;files=files.filter(f=>f.expiresAt>now);if(prepared&&prepared.entry.expiresAt<=now)closePrepared();if(count!==files.length)paint();schedule();}
+function localLock(){epoch++;listVersion++;listRead=null;listChecked=0;fileCache.clear();fileReads.clear();cachedBytes=0;unlocked=false;busy=false;operation=null;deadline=0;files=[];selected=[];marked.clear();revokeBatch();$('fvInput').value='';$('fvPassword').value='';closePrepared();if(timer!==null)clearTimeout(timer);timer=null;feedback()?.reset();paint();status('Vault locked. Unlock to access files.');}
+function expire(){if(deadline&&deadline<=Date.now()){localLock();window.OrbitSession.localLock();return;}const now=Date.now(),count=files.length;files=files.filter(f=>f.expiresAt>now);reconcileCache();if(prepared&&prepared.entry.expiresAt<=now)closePrepared();if(count!==files.length)paint();schedule();}
 function schedule(){if(timer!==null)clearTimeout(timer);timer=null;const times=files.map(f=>f.expiresAt);if(deadline)times.push(deadline);if(times.length)timer=setTimeout(expire,Math.max(1,Math.min(...times)-Date.now()));}
 function fmt(n){return n===0?'0 KB':n<1000000?(n/1000).toFixed(1)+' KB':(n/1000000).toFixed(2)+' MB';}
 function expiresLabel(f){const mins=Math.max(1,Math.ceil((f.expiresAt-Date.now())/60000));return mins>=60?'Expires in '+Math.ceil(mins/60)+'h':'Expires in '+mins+'m';}
@@ -75,12 +117,12 @@ function validFile(f){return f&&Number.isInteger(f.slot)&&f.slot>=1&&f.slot<=MAX
 function updateDeadline(d){if(!Number.isSafeInteger(d.sessionExpiresAt)||d.sessionExpiresAt<=Date.now())throw Error('Unexpected session response.');deadline=d.sessionExpiresAt;}
 function applyList(d){
  if(!Array.isArray(d.files)||d.files.length>MAX||d.maxFiles!==MAX||d.maxFileBytes!==LIMIT||d.files.some(f=>!validFile(f))||new Set(d.files.map(f=>f.slot)).size!==d.files.length)throw Error('Unexpected file list.');
- updateDeadline(d);files=d.files.filter(f=>f.expiresAt>Date.now());unlocked=true;
+ updateDeadline(d);files=d.files.filter(f=>f.expiresAt>Date.now());reconcileCache();unlocked=true;listChecked=Date.now();
  selected=selected.filter(file=>!files.some(f=>f.id===uploadIds.get(file)&&f.bytes===file.size));
  if(prepared&&!files.some(f=>f.id===prepared.entry.id))closePrepared();schedule();
 }
 function failure(e){if(e.status===401){localLock();window.OrbitSession.localLock();}else tell(e.message||'Request failed. Load latest before retrying.','error');}
-function begin(kind,id){busy=true;operation={kind,id};paint();}
+function begin(kind,id){listVersion++;listRead=null;busy=true;operation={kind,id};paint();}
 function end(e){if(e===epoch){busy=false;operation=null;paint();}}
 async function load(manual=false){if(busy||!visible)return;const e=epoch;begin('load');status('Loading files…');if(manual)feedback()?.label($('fvReload'),'Loading…','pending',0);try{const d=await request('GET','slot=list');checkEpoch(e);applyList(d);status('Files are up to date.');if(manual)feedback()?.done($('fvReload'),'✓ Updated','File list refreshed.');}catch(err){if(e===epoch){failure(err);if(manual)feedback()?.label($('fvReload'),'Retry','error');}}finally{end(e);}}
 async function login(password){if(busy)return;const e=epoch;begin('login');status('Unlocking…');try{await window.OrbitSession.login(password);checkEpoch(e);const d=await request('GET','slot=list');checkEpoch(e);applyList(d);status('Vault unlocked.');}catch(err){if(e===epoch)failure(err);}finally{$('fvPassword').value='';end(e);}}
@@ -101,14 +143,14 @@ async function upload(){if(!unlocked||busy||!selected.length)return;const e=epoc
  }
  status(count+' file'+(count===1?'':'s')+' uploaded. Files expire after 24 hours.');feedback()?.done($('fvUpload'),'✓ Uploaded',count+' file(s) uploaded. Available on your other device.');
  }catch(err){if(e===epoch){failure(err);if(err.status!==401){status(count+' uploaded. '+(err.message||'Upload failed.')+' Check Load latest before retrying; remaining files kept.',true);feedback()?.label($('fvUpload'),'Retry upload','error');}}}finally{end(e);}}
-async function prepare(f){if(!unlocked||busy||f.expiresAt<=Date.now())return;const e=epoch;closePrepared();begin('prepare',f.id);status('Retrieving file…');try{const blob=await request('GET',`slot=${f.slot}&id=${encodeURIComponent(f.id)}`,null,true);checkEpoch(e);if(!visible)return;if(blob.size!==f.bytes||f.expiresAt<=Date.now()||deadline<=Date.now())throw Error('File changed or expired. Load latest.');
+async function prepare(f){if(!unlocked||busy||f.expiresAt<=Date.now())return;const e=epoch;closePrepared();begin('prepare',f.id);status('Retrieving file…');try{const blob=await getFile(f);checkEpoch(e);if(!visible)return;if(blob.size!==f.bytes||f.expiresAt<=Date.now()||deadline<=Date.now())throw Error('File changed or expired. Load latest.');
  const file=new File([blob],f.name,{type:'application/octet-stream'});prepared={entry:f,file,url:URL.createObjectURL(file)};tell('File ready. Tap Save file or Share.');
  }catch(err){if(e===epoch)failure(err);}finally{end(e);if(e===epoch&&isPrepared(f)){const save=[...$('fvList').querySelectorAll('[data-focus-key]')].find(b=>b.dataset.focusKey==='save-'+f.id);save?.focus({preventScroll:true});save?.scrollIntoView({block:'nearest'});}}}
 async function share(f){if(!usablePrepared(f)||busy){expire();return;}const e=epoch;try{await navigator.share({files:[prepared.file],title:f.name});if(e===epoch)tell('Share sheet completed.');}catch(err){if(e===epoch&&err.name!=='AbortError')tell('Sharing is unavailable. Use Save file.','error');}}
-async function remove(f){if(!unlocked||busy||!confirm('Permanently delete '+f.name+'?'))return;const e=epoch;begin('delete',f.id);status('Deleting file…');try{const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete could not be verified. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);schedule();tell('File deleted.');}catch(err){if(e===epoch)failure(err);}finally{end(e);}}
+async function remove(f){if(!unlocked||busy||!confirm('Permanently delete '+f.name+'?'))return;const e=epoch;begin('delete',f.id);status('Deleting file…');try{const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete could not be verified. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);dropCached(f.id);schedule();tell('File deleted.');}catch(err){if(e===epoch)failure(err);}finally{end(e);}}
 async function downloadMarked(){
  if(busy||!unlocked||!marked.size)return;const e=epoch,chosen=files.filter(f=>marked.has(f.id)),readyFiles=[];let requested=0;
- clearMobileBatch();begin('download');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()||f.expiresAt<=Date.now())throw Error('File or session expired. Load latest.');status('Preparing '+(readyFiles.length+1)+'/'+chosen.length+'…');const blob=await request('GET','slot='+f.slot+'&id='+encodeURIComponent(f.id),null,true);checkEpoch(e);if(blob.size!==f.bytes)throw Error('File size changed. Load latest.');readyFiles.push([f,blob]);}
+ clearMobileBatch();begin('download');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()||f.expiresAt<=Date.now())throw Error('File or session expired. Load latest.');status('Preparing '+(readyFiles.length+1)+'/'+chosen.length+'…');const blob=await getFile(f);checkEpoch(e);if(blob.size!==f.bytes)throw Error('File size changed. Load latest.');readyFiles.push([f,blob]);}
  const mobile=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches&&chosen.length>1;
  if(!visible)throw Error('File Vault closed.');
  if(mobile){
@@ -128,7 +170,7 @@ async function downloadMarked(){
 }
 async function deleteMarked(){
  if(busy||!unlocked||!marked.size)return;const chosen=files.filter(f=>marked.has(f.id));if(!confirm('Permanently delete '+chosen.length+' selected file(s)?'))return;
- const e=epoch;let count=0;begin('delete');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()){expire();return;}const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete outcome unknown. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);marked.delete(f.id);count++;schedule();paint();}tell(count+' selected file(s) deleted.');}
+ const e=epoch;let count=0;begin('delete');try{for(const f of chosen){checkEpoch(e);if(deadline<=Date.now()){expire();return;}const d=await request('DELETE','slot='+f.slot,{id:f.id});checkEpoch(e);if(d.deleted!==true)throw Error('Delete outcome unknown. Load latest.');updateDeadline(d);if(isPrepared(f))closePrepared();files=files.filter(x=>x.id!==f.id);dropCached(f.id);marked.delete(f.id);count++;schedule();paint();}tell(count+' selected file(s) deleted.');}
  catch(err){if(e===epoch){failure(err);if(err.status!==401)status(count+' deleted. '+err.message+' Load latest.',true);}}finally{end(e);}
 }
 $('fvSelectAll').onchange=()=>{if(busy||!unlocked)return;clearMobileBatch();marked.clear();if($('fvSelectAll').checked)for(const f of files)marked.add(f.id);paint();};
@@ -142,7 +184,7 @@ root.ondragover=e=>{if(!visible)return;e.preventDefault();if(unlocked&&!busy&&fi
 root.ondragleave=e=>{if(!root.contains(e.relatedTarget))root.classList.remove('drag');};
 root.ondrop=e=>{if(!visible)return;e.preventDefault();root.classList.remove('drag');select([...(e.dataTransfer?.files||[])]);};
 window.addEventListener('storage',e=>{if(e.key===lockKey&&e.newValue==='1')localLock();});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&visible)expire();});
-window.OrbitFileVault={show(){visible=true;if(sessionStorage.getItem(lockKey)==='1'){localLock();return;}expire();load();},hide(){visible=false;closePrepared();clearMobileBatch();paint();},lockLocal:localLock,hasPending:()=>!!selected.length||busy};
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&visible){expire();if(unlocked&&!busy)void refreshList();}});
+window.OrbitFileVault={show(){visible=true;if(sessionStorage.getItem(lockKey)==='1'){localLock();return;}expire();if(unlocked){paint();if(Date.now()-listChecked>=2000)void refreshList();}else if(listRead){paint();}else void load();},preload,hide(){visible=false;closePrepared();clearMobileBatch();paint();},lockLocal:localLock,hasPending:()=>!!selected.length||busy};
 paint();
 })();

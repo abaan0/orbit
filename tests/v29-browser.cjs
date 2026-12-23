@@ -18,6 +18,7 @@ async function scenario(browser,mobile){
  const prefs={openingPage:'files'};const drafts=[{slot:1,title:'Sample code',code:'REPORT test.',updatedAt:Date.now(),revision:'a'.repeat(40)},...Array.from({length:4},(_,i)=>({slot:i+2,title:'',code:'',updatedAt:null,revision:'empty'}))];for(let i=1;i<=5;i++){prefs['code'+i]='';prefs['screenshots'+i]='';}
  let files=[{slot:1,id:'one',name:'Z_ASSEMBLY.xml',bytes:3,expiresAt:until},{slot:2,id:'two',name:'Test_Cases.xlsx',bytes:3,expiresAt:until}];
  const bodies=new Map([['one',Buffer.from('xml')],['two',Buffer.from('xls')]]),puts=[],removed=[],imageGets=[],imageDeletes=[];
+ const codeGets=[],galleryGets=[];let holdReads=false,releaseReads;let readGate;
  const images=new Map([1,2,3].map(i=>[i,{index:i,token:String(i).repeat(40),revision:String(i).repeat(64),expiresAt:until,storedBytes:png.length,name:'image-'+i+'.png',bytes:png.length,thumbnail:'data:image/png;base64,'+png.toString('base64')}]));
  await context.route('**/api/**',async route=>{
   const req=route.request(),u=new URL(req.url()),kind=u.searchParams.get('kind'),slot=Number(u.searchParams.get('slot')),index=u.searchParams.get('index'),method=req.method();
@@ -34,12 +35,12 @@ async function scenario(browser,mobile){
   }
   if(kind==='summary')return send({slots:Array.from({length:5},(_,i)=>({slot:i+1,entries:i===0?[...images.values()]:[]})),textCount:0,textBytes:0,redisRoundTripMs:1,checkedAt:Date.now(),sessionExpiresAt});
   if(kind==='image'){
-   if(index==='list')return send({slot,entries:slot===1?[...images.values()]:[]});
+   if(index==='list'){galleryGets.push(slot);if(holdReads)await readGate;return send({slot,entries:slot===1?[...images.values()]:[]});}
    const i=Number(index),item=images.get(i);
    if(method==='DELETE'){assert.equal(req.postDataJSON().revision,item.revision);imageDeletes.push(i);images.delete(i);return send({slot,index:i,revision:'empty',deleted:true});}
    imageGets.push(i);return send({slot,index:i,revision:item.revision,image:{name:item.name,data:item.thumbnail,syncToken:item.token,expiresAt:until}});
   }
-  return send(drafts[slot-1]||{slot,title:'',code:'',revision:'empty'});
+  codeGets.push(slot);if(holdReads)await readGate;return send(drafts[slot-1]||{slot,title:'',code:'',revision:'empty'});
  });
  page.on('dialog',d=>d.accept());
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
@@ -65,7 +66,7 @@ async function scenario(browser,mobile){
  const nav=mobile?page.locator('#orbitMobileNav').getByRole('button',{name:'Screenshots',exact:true}):page.locator('.orbit-view-nav').getByRole('button',{name:'Screenshot Vault',exact:true});
  await nav.click();const frame=page.frameLocator('iframe[src="/screenshots.html"]');await frame.getByRole('checkbox',{name:'Select Screenshot 2',exact:true}).check();
  await frame.locator('#selectedImageCount').filter({hasText:'1 selected'}).waitFor();
- const imageDownload=page.waitForEvent('download');await frame.locator('#downloadSelectedImages').click();assert.equal((await imageDownload).suggestedFilename(),'image-2.png');assert.deepEqual(imageGets,[2]);
+ const imageDownload=page.waitForEvent('download');await frame.locator('#downloadSelectedImages').click();assert.equal((await imageDownload).suggestedFilename(),'image-2.png');assert.ok(imageGets.includes(2));assert.equal(imageGets.filter(i=>i===2).length,1);
  await frame.locator('#deleteSelectedImages').click();await frame.locator('#selectedImageCount').filter({hasText:'0 selected'}).waitFor();assert.deepEqual(imageDeletes,[2]);assert.equal(images.size,2);
  await frame.locator('#selectAllImages').check();await frame.locator('#selectedImageCount').filter({hasText:'2 selected'}).waitFor();
  await frame.locator('#galleryCompact').click();assert.equal(await frame.locator('#gallery').evaluate(e=>e.classList.contains('compact')),true);
@@ -74,13 +75,31 @@ async function scenario(browser,mobile){
  await frame.locator('#viewerNext').click();await frame.locator('#viewerTitle').filter({hasText:'Screenshot 3'}).waitFor();
  await frame.locator('#viewerPrevious').click();await frame.locator('#viewerTitle').filter({hasText:'Screenshot 1'}).waitFor();
  await frame.locator('#closeViewer').click();
- await frame.locator('[data-slot="2"]').click();await frame.locator('#selectedImageCount').filter({hasText:'0 selected'}).waitFor();assert.equal(await frame.locator('#downloadSelectedImages').isDisabled(),true);
+ await frame.locator('[data-slot="5"] .slot-count').filter({hasText:'0/10'}).waitFor();
+ readGate=new Promise(r=>releaseReads=r);holdReads=true;
+ try{const instant=await frame.locator('[data-slot="2"]').evaluate(b=>{b.click();const d=b.ownerDocument;return {active:b.getAttribute('aria-pressed'),disabled:b.disabled,tiles:d.querySelectorAll('#gallery .tile').length};});assert.deepEqual(instant,{active:'true',disabled:false,tiles:0});}finally{holdReads=false;releaseReads();}
+ await frame.locator('#selectedImageCount').filter({hasText:'0 selected'}).waitFor();assert.equal(await frame.locator('#downloadSelectedImages').isDisabled(),true);
  const codeNav=mobile?page.locator('#orbitMobileNav').getByRole('button',{name:'Code',exact:true}):page.locator('.orbit-view-nav').getByRole('button',{name:'Code Vault',exact:true});
  await codeNav.click();const code=page.frameLocator('iframe[src="/vault.html"]');await code.locator('.slot-title').filter({hasText:'Sample code'}).waitFor();
  assert.equal(await code.locator('.vault-layout').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),mobile?1:2);
  if(!mobile){const visible=await code.locator('#saveBtn').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight);assert.ok(visible,'Save action visible without scrolling');}
  if(process.env.ORBIT_SCREENSHOTS)await page.screenshot({path:process.env.ORBIT_SCREENSHOTS+'/code-'+(mobile?'mobile':'desktop')+'.png'});
- await code.locator('[data-slot="3"]').click();await code.locator('#editorHeading').filter({hasText:'Slot 3'}).waitFor();
+ // Preload all slots while opening File Vault. Force network reads to wait,
+// then verify the UI changes synchronously without disabling inputs.
+ await code.locator('[data-slot="5"] .slot-title').filter({hasText:'Empty'}).waitFor();
+ assert.ok([1,2,3,4,5].every(n=>codeGets.includes(n)));
+ assert.ok([1,2,3,4,5].every(n=>galleryGets.includes(n)));
+ await page.waitForTimeout(2100);
+ readGate=new Promise(r=>releaseReads=r);holdReads=true;
+ try{
+  const immediate=await code.locator('[data-slot="3"]').evaluate(b=>{b.click();const doc=b.ownerDocument;return {heading:doc.getElementById('editorHeading').textContent,disabled:doc.getElementById('draftCode').disabled,value:doc.getElementById('draftCode').value};});
+  assert.deepEqual(immediate,{heading:'Slot 3',disabled:false,value:''});
+  await code.locator('#draftCode').fill('unsaved');
+  // Remote answer arrives while typing: it cannot replace the local edit.
+  drafts[2]={slot:3,title:'Remote update',code:'REMOTE',updatedAt:Date.now(),revision:'b'.repeat(40)};
+ }finally{holdReads=false;releaseReads();}
+ await code.locator('[data-slot="3"] .slot-title').filter({hasText:'Untitled draft'}).waitFor();
+ assert.equal(await code.locator('#draftCode').inputValue(),'unsaved');
  assert.equal(await page.evaluate(()=>localStorage.getItem('orbit-last-code-slot-v210:owner')),'3');
  await code.locator('#draftCode').fill('unsaved');await code.locator('#editorState').filter({hasText:'Unsaved changes'}).waitFor();
  if(!mobile){

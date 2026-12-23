@@ -30,7 +30,7 @@ function setup({failPut=0,lostPut=0}={}){
  throw Error('unexpected');
  }};
  // Export local UI actions only in the test VM, not in the app.
- vm.runInNewContext(source.replace('paint();\n})();','paint();globalThis.testHooks={select,upload,prepare,remove,load,paint,files:()=>files,queue:()=>selected,marked,deleteMarked,show:()=>{visible=true;return load();}};\n})();'),context);
+ vm.runInNewContext(source.replace('paint();\n})();','paint();globalThis.testHooks={select,upload,prepare,remove,load,paint,files:()=>files,queue:()=>selected,marked,deleteMarked,ageList:()=>{listChecked=0;},show:()=>{visible=true;return load();}};\n})();'),context);
  return {get,events,calls,h:context.testHooks,window,setPending:p=>pending=p};
 }
 test('File Vault renders selected name, uploads once after checking capacity, and displays verified success',async()=>{
@@ -85,4 +85,14 @@ test('lost upload response reconciles same ID on retry and does not duplicate',a
  await a.h.upload();assert.equal(a.h.queue().length,1);
  await a.h.upload();assert.equal(a.h.queue().length,0);assert.equal(a.h.files().length,1);
  assert.equal(a.calls.filter(c=>c[0]==='PUT').length,1);
+});
+
+test('preloaded file list stays enabled while an update waits for the network',async()=>{
+ const a=setup();await a.h.show();a.h.select(new File(['a'],'cached.txt'));await a.h.upload();a.window.OrbitFileVault.hide();a.h.ageList();
+ let release;const pending=new Promise(r=>release=r);a.setPending(pending);
+ a.window.OrbitFileVault.show();
+ assert.equal(a.calls.at(-1)[1],'/api/vault?kind=file&slot=list');
+ assert.equal(a.get('fvCount').textContent,'1 of 5 files');
+ assert.equal(a.get('fvChoose').disabled,false);
+ release();
 });

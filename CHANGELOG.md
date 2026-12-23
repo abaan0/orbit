@@ -1,3 +1,11 @@
+## v2.11.0
+
+- Preload authenticated Code Vault and Screenshot Vault pages and File Vault list after login. Existing and preloaded slots display from memory immediately, then check the cloud without disabling controls. Uncached slots still require a network read.
+- Code snapshots include their revisions; background responses cannot replace unsaved drafts, stale writes, or data after lock. Save and delete update the cache immediately.
+- Preload all screenshot galleries and thumbnails. Best-effort original-image prefetch is limited to 8 MB per session and reuses the existing 32 MiB LRU. File Vault preloads metadata and may prepare up to 6 MB of file blobs; original file and screenshot bytes remain unchanged.
+- On-demand and event-driven refresh only, no recurring network polling; private content stays in memory, is discarded on lock, and expires according to the existing session and item rules.
+- Pin CI to Ubuntu 24.04 to address the previous Playwright installation failure. Added regression tests for cached navigation during a delayed server response and stale-read protection.
+
 ## v2.10.0
 
 - Compact desktop Code Vault: slots on the left, editor and visible actions on the right; stacks on phones. Saved titles, last modified dates, occupied/empty slots and unsaved status. Remembers last code slot per workspace and browser.

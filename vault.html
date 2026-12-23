@@ -144,6 +144,43 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
   const slots = [...document.querySelectorAll('[data-slot]')];
   let lastLoad = 0, copying = false;
   let slotInfo = new Map(), metaEpoch=0;
+  // Authenticated, memory-only snapshots. A write or lock invalidates older reads.
+  const snapshots=new Map(), reads=new Map(), versions=new Map();
+  const freshness=2000;
+  let cacheEpoch=0;
+  function invalidate(target){versions.set(target,(versions.get(target)||0)+1);reads.delete(target);}
+  function cacheSnapshot(data,target){
+    if(data.slot!==target||!validRevision(data.revision)||typeof data.title!=='string'||typeof data.code!=='string')throw Error('Unexpected storage response.');
+    snapshots.set(target,{data,at:Date.now()});
+  }
+  function backgroundRead(target,force=false){
+    const cached=snapshots.get(target);
+    if(!force&&cached&&Date.now()-cached.at<freshness)return Promise.resolve(cached.data);
+    if(reads.has(target))return reads.get(target);
+    const epoch=cacheEpoch,version=versions.get(target)||0;
+    const job=(async()=>{
+      try{
+        const data=await request('GET',null,target);
+        if(epoch!==cacheEpoch||!unlocked||(versions.get(target)||0)!==version)return;
+        cacheSnapshot(data,target);
+        metaEpoch++;slotInfo.set(target,{title:data.title,updatedAt:data.updatedAt,occupied:data.revision!=='empty'});
+        if(slot===target&&!dirty&&!busy&&ready&&revision!==data.revision)applyLoaded(data,target);
+        else {paintSlots();if(slot===target&&!dirty&&!busy&&ready)status('Slot '+target+' checked against cloud.','good');}
+        return data;
+      }catch(error){
+        if(epoch===cacheEpoch&&unlocked){
+          if(error.status===401)handleError(error);
+          else if((versions.get(target)||0)===version&&slot===target&&!dirty&&!busy)status('Showing last loaded copy. Load latest to retry.','bad');
+        }
+      }
+    })();
+    reads.set(target,job);job.finally(()=>{if(reads.get(target)===job)reads.delete(target);});
+    return job;
+  }
+  async function preload(){
+    const epoch=cacheEpoch,queue=[1,2,3,4,5].filter(n=>n!==slot&&!snapshots.has(n));
+    await Promise.all([0,1].map(async()=>{while(queue.length&&unlocked&&epoch===cacheEpoch)await backgroundRead(queue.shift());}));
+  }
   let slot = 1, revision = null, ready = false, dirty = false, busy = false, unlocked = false;
   let labelsAttached=false;
   function attachLabels(){if(!labelsAttached){labelsAttached=true;window.OrbitPreferences?.attachSlotLabels('code');}}
@@ -253,11 +290,11 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
   }
   async function load(target = slot, manual = false) {
     if (busy || !unlocked) return;
-    setBusy(true); status(`Loading Slot ${target}…`);
+    const inFlight=!manual&&reads.get(target);if(!inFlight)invalidate(target);const epoch=cacheEpoch;setBusy(true); status(`Loading Slot ${target}…`);
     if (manual) {feedback()?.label($('reloadBtn'),'Loading…','pending',0);window.OrbitPreferences?.refreshSlotLabels().catch(()=>{});}
     try {
-      const data = await request('GET', null, target);
-      applyLoaded(data, target);
+      const data = (inFlight&&await inFlight)||await request('GET', null, target);
+      if(epoch!==cacheEpoch||!unlocked)return;cacheSnapshot(data,target);applyLoaded(data, target);
       if(manual){void refreshMetadata();}
       if(manual)feedback()?.done($('reloadBtn'),'✓ Updated','Slot refreshed.');
     } catch (error) {
@@ -272,11 +309,12 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
     if (!code.trim() && !title.trim()) return status('Enter a title or some text first.', 'bad');
     const data = {title, code, revision};
     if (code.length > MAX_CHARS || new Blob([code]).size > MAX_BYTES || new Blob([JSON.stringify(data)]).size > MAX_JSON_BYTES) return status('Draft too large after encoding. Split it into smaller slots.', 'bad');
-    setBusy(true); status('Saving to your workspace…');feedback()?.label($('saveBtn'),'Saving…','pending',0);
+    invalidate(slot);const epoch=cacheEpoch;setBusy(true); status('Saving to your workspace…');feedback()?.label($('saveBtn'),'Saving…','pending',0);
     try {
       const saved = await request('PUT', data);
       if (saved.saved !== true || saved.slot !== slot || !validRevision(saved.revision) || saved.revision === 'empty') throw new Error('Save response could not be verified. Load the cloud copy to check.');
-      revision = saved.revision;
+      if(epoch!==cacheEpoch||!unlocked)return;
+      revision = saved.revision;cacheSnapshot({slot,title:saved.title,code,revision,updatedAt:saved.updatedAt},slot);
       $('draftTitle').value = saved.title;
       $('savedAt').textContent = safeDate(saved.updatedAt);
       dirty = false;rememberMetadata(saved.title,saved.updatedAt,true);
@@ -287,6 +325,8 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
   async function changeSlot(next) {
     if (busy || !unlocked || (next === slot && ready)) return;
     if (dirty && !confirm('You have unsaved changes. Load another slot and discard them if loading succeeds?')) return;
+    const cached=snapshots.get(next);
+    if(cached){applyLoaded(cached.data,next);status('Slot '+next+' ready · last loaded copy.','good');paintControls();void backgroundRead(next);return;}
     await load(next);
   }
   async function reload() {
@@ -297,11 +337,11 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
   async function remove() {
     if (busy || !unlocked || !ready || !validRevision(revision)) return;
     if (!confirm(`Permanently delete the saved version of Slot ${slot}${dirty ? ' and discard your unsaved edits' : ''}?`)) return;
-    setBusy(true); status(`Deleting Slot ${slot}…`);feedback()?.label($('deleteBtn'),'Deleting…','pending',0);
+    invalidate(slot);const epoch=cacheEpoch;setBusy(true); status(`Deleting Slot ${slot}…`);feedback()?.label($('deleteBtn'),'Deleting…','pending',0);
     try {
       const result = await request('DELETE', {revision});
       if (result.deleted !== true || result.slot !== slot || result.revision !== 'empty') throw new Error('Delete result could not be verified. Reload before retrying.');
-      clearEditor(); ready = true; revision = result.revision;
+      if(epoch!==cacheEpoch||!unlocked)return;clearEditor(); ready = true; revision = result.revision;cacheSnapshot({slot,title:'',code:'',revision,updatedAt:null},slot);
       $('savedAt').textContent = 'Not saved';rememberMetadata('',null,false);
       status(`Slot ${slot} deleted.`, 'good');feedback()?.done($('deleteBtn'),'✓ Deleted','Slot deleted.');
     } catch (error) { handleError(error);if(error.status!==401)feedback()?.done($('deleteBtn'),'Retry delete',error.message,'error'); }
@@ -336,10 +376,10 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
       // Preserve dirty text when re-authenticating after a session expiry.
       if (!dirty) {
         restoreSlot();
-        try { applyLoaded(await request('GET'), slot); }
+        try { const data=await request('GET');if(!unlocked)return;cacheSnapshot(data,slot);applyLoaded(data, slot); }
         catch (error) { handleError(error); }
       } else { status('Session restored. Your unsaved draft is still here.', 'good'); }
-      void refreshMetadata();
+      void preload();
     } catch (error) { auth(error.message); }
     finally { $('passwordInput').value=''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
   }
@@ -350,14 +390,14 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
     try {
       await window.OrbitSession.check();attachLabels();restoreSlot();
       const data = await request('GET');
-      applyLoaded(data, slot); unlocked = true; $('authLayer').hidden = true;void refreshMetadata();
+      if(window.OrbitSession.locked())return;cacheSnapshot(data,slot);applyLoaded(data, slot); unlocked = true; $('authLayer').hidden = true;void preload();
     } catch (error) {
       auth(error.status === 401 ? '' : error.message);
     } finally { $('passwordInput').value=''; setBusy(false); if (!unlocked) $('passwordInput').focus(); }
   }
   function lock(){return window.OrbitSession.lock();}
   window.OrbitHasPending=()=>dirty||busy;
-  window.OrbitClearLocal=()=>{clearEditor();unlocked=false;ready=false;metaEpoch++;slotInfo.clear();paintSlots();feedback()?.reset();};
+  window.OrbitClearLocal=()=>{clearEditor();unlocked=false;ready=false;cacheEpoch++;snapshots.clear();reads.clear();versions.clear();metaEpoch++;slotInfo.clear();paintSlots();feedback()?.reset();};
   $('authForm').addEventListener('submit', e => {e.preventDefault(); login($('passwordInput').value);});
   for (const button of slots) button.addEventListener('click', () => changeSlot(Number(button.dataset.slot)));
   $('saveBtn').addEventListener('click', save);
@@ -372,7 +412,9 @@ html[data-orbit-embedded] header,html[data-orbit-embedded] .tabs{display:none}
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });
   window.addEventListener('beforeunload', e => { if (dirty) {e.preventDefault(); e.returnValue = '';} });
-  function resume(){if(unlocked&&ready&&!dirty&&!busy&&Date.now()-lastLoad>=10000){void load().then(refreshMetadata);}}
+  let lastMetadataCheck=0;
+  function resume(){if(unlocked&&ready&&!dirty&&!busy){void backgroundRead(slot);void preload();if(Date.now()-lastMetadataCheck>=10000){lastMetadataCheck=Date.now();void refreshMetadata();}}}
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resume();});
   document.addEventListener('orbit:workspace-open',resume);
   stats(); start();
 })();

@@ -32,7 +32,7 @@ test('workspace switches views without changing top-level URL and reuses frames'
 test('external links and modified clicks are not intercepted; lock removes frames',()=>{const a=setup();a.unlock();assert.equal(a.click('https://elsewhere.test/vault.html'),false);assert.equal(a.click('./vault.html',{ctrlKey:true}),false);assert.equal(a.click('./vault.html'),true);a.body.setAttribute('data-locked','');a.observer();assert.equal(a.frames().length,0);assert.equal(a.panel.hidden,true);});
 test('real entry point loads navigation and all existing links target supported views',()=>{
   const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
-  assert.equal((html.match(/src="\.\/workspace-nav\.js\?v=2\.10\.0"/g)||[]).length,1);
+  assert.equal((html.match(/src="\.\/workspace-nav\.js\?v=2\.11\.0"/g)||[]).length,1);
   assert.equal((html.match(/href="\.\/workspace-nav\.css\?v=2\.8\.0"/g)||[]).length,1);
   assert.match(html,/href="\.\/vault\.html"/);
   assert.match(html,/href="\.\/screenshots\.html"/);
