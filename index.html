@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#202020" />
-  <meta name="description" content="Orbit is a project in development. Authorized members can sign in." />
+  <meta name="description" content="Abaan's personal page about ABAP development, automation and software projects." />
   <title>Orbit</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="manifest" href="./manifest.webmanifest">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./copilot.css" />
-  <link rel="stylesheet" href="./orbit-v2.css?v=2.8.0" />
+  <link rel="stylesheet" href="./orbit-v2.css?v=2.12.0" />
   <link rel="stylesheet" href="./workspace-nav.css?v=2.8.0">
 <link rel="stylesheet" href="./workspace-settings.css?v=2.8.0">
   <link rel="stylesheet" href="./file-vault.css?v=2.10.0">
@@ -81,27 +81,38 @@
   </div>
   <section id="authOverlay" class="auth-overlay orbit-login orbit-public" aria-labelledby="publicTitle">
     <div class="orbit-public-layout">
-      <header class="orbit-public-header"><span class="orbit-public-brand"><span aria-hidden="true">◈</span> ORBIT</span><span class="orbit-public-status">In development</span></header>
+      <header class="orbit-public-header">
+        <span class="orbit-public-brand">abaan<span>.</span></span>
+        <a class="orbit-public-github" href="https://github.com/abaan0" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      </header>
       <div class="orbit-public-main">
         <div class="orbit-public-intro">
-          <p class="orbit-public-kicker">PRIVATE PREVIEW</p>
-          <h1 id="publicTitle">Something new<br>is in the works.</h1>
-          <p>Orbit is an independent project currently in private preview. Public availability and updates will be announced here.</p>
+          <h1 id="publicTitle">Hi, I'm Abaan.</h1>
+          <p class="orbit-public-lead">ABAP developer with an interest in automation, software and building useful tools.</p>
+          <p>I enjoy finding simpler ways to get things done, exploring new technologies and experimenting with personal coding projects.</p>
+          <div class="orbit-public-interests" aria-label="Areas of interest">
+            <span>SAP ABAP</span><span>Automation</span><span>Personal projects</span>
+          </div>
         </div>
-   <form class="auth-panel" id="authForm">
-      <h2 id="loginTitle">Early access</h2>
-      <p>Already have an invitation? Enter your access code to continue.</p>
-      <label for="passwordInput">Access code</label>
-      <div class="orbit-access-field">
-        <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Your access code" required maxlength="1024" aria-describedby="previewNote" />
-        <button id="toggleAccessCode" type="button" aria-pressed="false" aria-label="Show access code">Show</button>
+        <form class="auth-panel" id="authForm" aria-labelledby="loginTitle">
+          <h2 id="loginTitle">Private access</h2>
+          <p>Sign in to the private workspace.</p>
+          <label for="passwordInput">Access code</label>
+          <div class="orbit-access-field">
+            <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Your access code" required maxlength="1024" aria-describedby="previewNote" />
+            <button id="toggleAccessCode" type="button" aria-pressed="false" aria-label="Show access code">Show</button>
+          </div>
+          <p class="auth-error" id="authError" role="alert" hidden></p>
+          <button class="auth-submit" type="submit">Continue</button>
+          <small id="previewNote">For authorized users only.</small>
+        </form>
+        <article class="orbit-public-note" aria-labelledby="publicNoteTitle">
+          <p class="orbit-public-note-label">A small note</p>
+          <h2 id="publicNoteTitle">Start with the repetitive stuff.</h2>
+          <p>Automation doesn't have to start with a big idea. A small script that removes a repetitive step can make everyday work a little easier.</p>
+        </article>
       </div>
-      <p class="auth-error" id="authError" role="alert" hidden></p>
-      <button class="auth-submit" type="submit">Continue</button>
-      <small id="previewNote">Not invited yet? Orbit is not available publicly at this time. Check back for future updates.</small>
-    </form>
-      </div>
-      <footer class="orbit-public-footer">Orbit <span>Personal development project</span></footer>
+      <footer class="orbit-public-footer"><span>Abaan</span><span>Personal developer page</span></footer>
     <noscript>JavaScript is required for private access.</noscript>
     </div>
   </section>
@@ -198,7 +209,7 @@
     </div>
   </section>
   <div class="toast" id="toast" role="status" hidden></div>
-  <script type="module" src="./app.js?v=2.8.0"></script>
+  <script type="module" src="./app.js?v=2.12.0"></script>
   <script src="./pwa.js" defer></script>
   <script src="./file-vault.js?v=2.11.0" defer></script>
   <script type="module" src="./code-compare-ui.js?v=2.8.0"></script>

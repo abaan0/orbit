@@ -93,7 +93,7 @@ function showAuth(error=''){
   document.body.setAttribute('data-locked','');
   $('workspaceShell').hidden=true;$('workspaceShell').inert=true;
   $overlay.hidden=false;$('authError').hidden=!error;$('authError').textContent=error;
-  $('passwordInput').focus();
+  if(error)$('passwordInput').focus();
 }
 async function unlockWorkspace(session){
   workspaceId=session.workspaceId;
@@ -121,7 +121,7 @@ $('authForm').addEventListener('submit',async event=>{
   if(btn.disabled)return;
   btn.disabled=true;btn.textContent='Checking…';
   try{const session=await window.OrbitSession.login(val);await unlockWorkspace(session);}
-  catch(err){authenticated=false;showAuth(err.status===401?'Orbit is in private preview. Please check your access code.':err.message);}
+  catch(err){authenticated=false;showAuth(err.status===401?'Incorrect access code. Please try again.':err.message);}
   finally{$('passwordInput').value='';resetAccessCode();btn.disabled=false;btn.textContent='Continue';}
 });
 $('sendBtn').addEventListener('click',()=>sendMessage());$input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});$input.addEventListener('input',resize);$('searchChats').addEventListener('input',renderThreads);

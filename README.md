@@ -1,8 +1,10 @@
-# Orbit Workspace v2.11.0
+# Orbit Workspace v2.12.0
 
 An invite-only multi-user coding workspace with Code, Screenshot and File Vaults and optional Gemini Copilot. Use only personal data or data expressly authorized for transfer to these external services.
 
 ## Features
+
+- A minimal public personal developer page with a GitHub link and a clearly labeled private workspace sign-in. The public page does not collect newsletter subscriptions or contact information.
 
 - Optional Gemini chat for ABAP learning; server-side API key and shared workspace session.
 - Local IndexedDB chat storage, incremental rendering, ABAP highlighting, line numbers, code downloads and collapsible blocks.
@@ -15,6 +17,10 @@ An invite-only multi-user coding workspace with Code, Screenshot and File Vaults
 - Workspace settings: independent names for all five code and five screenshot slots, configurable opening page (Code Vault by default), and an optional device-local last-view preference. Settings sync through the existing Redis service.
 - Mobile workspace navigation: Code, Screenshots, Files, and More (Compare, health, Copilot, Settings and Lock).
 - Installable PWA on supported browsers. Network required; no background sync or private-content service worker cache.
+
+## Upgrade to 2.12.0
+
+See [UPDATE_V2.12.0.md](UPDATE_V2.12.0.md). This update changes the public page and sign-in presentation only; existing authentication, Vault data and workspace features remain unchanged.
 
 ## Upgrade to 2.11.0
 

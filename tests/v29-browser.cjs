@@ -18,12 +18,17 @@ async function scenario(browser,mobile){
  const prefs={openingPage:'files'};const drafts=[{slot:1,title:'Sample code',code:'REPORT test.',updatedAt:Date.now(),revision:'a'.repeat(40)},...Array.from({length:4},(_,i)=>({slot:i+2,title:'',code:'',updatedAt:null,revision:'empty'}))];for(let i=1;i<=5;i++){prefs['code'+i]='';prefs['screenshots'+i]='';}
  let files=[{slot:1,id:'one',name:'Z_ASSEMBLY.xml',bytes:3,expiresAt:until},{slot:2,id:'two',name:'Test_Cases.xlsx',bytes:3,expiresAt:until}];
  const bodies=new Map([['one',Buffer.from('xml')],['two',Buffer.from('xls')]]),puts=[],removed=[],imageGets=[],imageDeletes=[];
- const codeGets=[],galleryGets=[];let holdReads=false,releaseReads;let readGate;
+ const codeGets=[],galleryGets=[];let holdReads=false,releaseReads;let readGate;let signedIn=false,privateRequests=0;
  const images=new Map([1,2,3].map(i=>[i,{index:i,token:String(i).repeat(40),revision:String(i).repeat(64),expiresAt:until,storedBytes:png.length,name:'image-'+i+'.png',bytes:png.length,thumbnail:'data:image/png;base64,'+png.toString('base64')}]));
  await context.route('**/api/**',async route=>{
   const req=route.request(),u=new URL(req.url()),kind=u.searchParams.get('kind'),slot=Number(u.searchParams.get('slot')),index=u.searchParams.get('index'),method=req.method();
   const send=(json,status=200)=>route.fulfill({status,json});
-  if(u.pathname==='/api/auth')return send({success:true,workspaceId:'owner',sessionExpiresAt,geminiConfigured:true});
+  if(u.pathname==='/api/auth'){
+   if(method==='POST'&&req.postDataJSON().action==='logout'){signedIn=false;return send({success:true});}
+   if(method==='POST'&&req.postDataJSON().password==='synthetic-browser-password')signedIn=true;
+   return signedIn?send({success:true,workspaceId:'owner',sessionExpiresAt,geminiConfigured:true}):send({error:'Unauthorized'},401);
+  }
+  if(!signedIn){privateRequests++;return send({error:'Unauthorized'},401);}
   if(u.pathname==='/api/health')return send({server:'ready'});
   if(kind==='preferences')return send({preferences:prefs});
   if(kind==='code-list')return send({slots:drafts.map(d=>({slot:d.slot,title:d.title,updatedAt:d.updatedAt,occupied:d.revision!=='empty'}))});
@@ -44,6 +49,25 @@ async function scenario(browser,mobile){
  });
  page.on('dialog',d=>d.accept());
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
+ await page.locator('#publicTitle').filter({hasText:"Hi, I'm Abaan."}).waitFor();
+ assert.equal(await page.locator('#workspaceShell').isHidden(),true);
+ assert.equal(await page.locator('.orbit-public-github').getAttribute('href'),'https://github.com/abaan0');
+ assert.ok(await page.locator('.orbit-public-layout').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+ const field=page.locator('#passwordInput');
+ await field.fill('wrong-synthetic-password');
+ await page.locator('#toggleAccessCode').click();
+ assert.equal(await field.getAttribute('type'),'text');
+ await page.locator('#toggleAccessCode').click();
+ assert.equal(await field.getAttribute('type'),'password');
+ await page.locator('#authForm button[type=submit]').click();
+ await page.locator('#authError').filter({hasText:'Incorrect access code'}).waitFor();
+ assert.equal(await field.inputValue(),'');
+ assert.equal(await page.locator('#workspaceShell').isHidden(),true);
+ assert.equal(privateRequests,0);
+ if(process.env.ORBIT_SCREENSHOTS)await page.screenshot({path:process.env.ORBIT_SCREENSHOTS+'/landing-'+(mobile?'mobile':'desktop')+'.png'});
+ await field.fill('synthetic-browser-password');
+ await page.locator('#authForm button[type=submit]').click();
+ await page.locator('#authOverlay').waitFor({state:'hidden'});
  await page.locator('#fvCount').filter({hasText:'2 of 5 files'}).waitFor();
  const fullWidth=await page.locator('.file-vault').evaluate(e=>e.scrollWidth<=e.clientWidth+1);assert.ok(fullWidth);
  const split=await page.locator('.fv-layout').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length);assert.equal(split,mobile?1:2);

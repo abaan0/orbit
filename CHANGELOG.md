@@ -1,3 +1,9 @@
+## v2.12.0
+
+- Replace the in-development public landing page with a minimal personal developer page, GitHub link and short automation note.
+- Retain the existing private access form and access code reveal, with a clear error message and no automatic password-field focus on a normal signed-out visit.
+- Keep the authenticated workspace, sessions, preloading and storage unchanged. Add public-page and sign-in regression checks.
+
 ## v2.11.0
 
 - Preload authenticated Code Vault and Screenshot Vault pages and File Vault list after login. Existing and preloaded slots display from memory immediately, then check the cloud without disabling controls. Uncached slots still require a network read.

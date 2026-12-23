@@ -1,6 +1,6 @@
 {
   "name": "gemini-abap-chat",
-  "version": "2.11.0",
+  "version": "2.12.0",
   "private": true,
   "type": "module",
   "description": "Personal coding workspace, ABAP chat and cross-device Vault",

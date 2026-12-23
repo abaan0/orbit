@@ -35,11 +35,18 @@ test('workspace is hidden by default and history loads only after verified login
   assert.doesNotMatch(js,/setBusy\(false\);initialize\(\);resize\(\)/);
 });
 
-test('public landing has honest private preview access and retains verified workspace unlock',()=>{
+test('personal landing has public developer information and retains verified private workspace unlock',()=>{
   const html=read('index.html');
-  assert.match(html,/id="publicTitle">Something new/);
-  assert.match(html,/id="loginTitle">Early access/);
+  const landing=html.slice(html.indexOf('<section id="authOverlay"'),html.indexOf('<section id="orbitFileVault"'));
+  assert.match(landing,/id="publicTitle">Hi, I'm Abaan\./);
+  assert.match(landing,/ABAP developer/);
+  assert.match(landing,/href="https:\/\/github\.com\/abaan0"/);
+  assert.match(landing,/id="loginTitle">Private access/);
+  assert.doesNotMatch(landing,/KPMG|In development|private preview|Early access|freelanc/i);
   assert.match(html,/id="passwordInput" type="password"/);
+  assert.match(landing,/id="toggleAccessCode" type="button"/);
+  assert.match(landing,/id="authError" role="alert" hidden/);
+  assert.match(read('app.js'),/Incorrect access code\. Please try again\./);
   assert.match(read('app.js'),/await window\.OrbitSession\.login\(val\);await unlockWorkspace\(session\)/);
 });
 test('v2.6: legacy local chat storage stays owner-only; colleague uses independent storage',async()=>{
